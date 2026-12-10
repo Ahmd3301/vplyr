@@ -41,7 +41,19 @@ sealed class OstoraResult {
  */
 object OstoraClient {
     /** The same ten sections the wrapper serves; movie ids live only in these. */
-    private val CATEGORY_IDS = listOf(18, 31, 334, 7038, 104, 4125, 3800, 3041, 1650, 414)
+    private val SECTIONS = linkedMapOf(
+        "os-ar-series" to 18,
+        "os-rn-series" to 31,
+        "os-arall-movies" to 334,
+        "os-ar26-movies" to 7038,
+        "os-ar25-movies" to 104,
+        "os-ar24-movies" to 4125,
+        "os-ar23-movies" to 3800,
+        "os-ar22-movies" to 3041,
+        "os-ar21-movies" to 1650,
+        "os-ar20-movies" to 414,
+    )
+    private val CATEGORY_IDS = SECTIONS.values.toList()
     private const val MAX_PAGES = 50
 
     private val client = OkHttpClient.Builder()
@@ -58,17 +70,26 @@ object OstoraClient {
     /** id -> the listing row it came from, so a movie id resolves in one sweep. */
     private val index = HashMap<String, JSONObject>()
 
+    /**
+     * The bot sends either a section slug ("os-ar26-movies") or a numeric work
+     * id; both are accepted here.
+     */
     suspend fun openWork(cfg: OstoraConfig, workId: String): OstoraResult = withContext(Dispatchers.IO) {
-        val id = workId.trim()
-        if (id.isEmpty()) return@withContext OstoraResult.Failure("work id is empty")
-        if (!id.all { it.isDigit() }) return@withContext OstoraResult.Failure("work id must be numeric (got $id)")
+        val raw = workId.trim()
+        if (raw.isEmpty()) return@withContext OstoraResult.Failure("work id is empty")
         if (cfg.base.isBlank()) return@withContext OstoraResult.Failure("BASE is empty in settings")
 
-        when (val direct = category(cfg, id)) {
-            is CategoryAnswer.Found -> return@withContext toPlaylist(cfg, direct.root, "category")
-            is CategoryAnswer.Error -> return@withContext OstoraResult.Failure(direct.reason)
-            CategoryAnswer.NotFound -> Unit
+        val slugId = SECTIONS[raw.lowercase()]
+        val id = slugId?.toString() ?: raw
+        if (!id.all { it.isDigit() }) {
+            return@withContext OstoraResult.Failure("unknown work \"$raw\" (not a section slug or a numeric id)")
         }
+
+        val pages = allPages(cfg, id)
+        if (pages is Pages.Found) return@withContext toPlaylist(cfg, pages.rows, pages.name, "category")
+        if (pages is Pages.Error) return@withContext OstoraResult.Failure(pages.reason)
+        // A section slug that returned nothing is a source error, not a lookup.
+        if (slugId != null) return@withContext OstoraResult.Failure("section \"$raw\" returned no items")
 
         // Movie ids are not category ids: they only exist inside the section
         // listings, so the id is looked up there before giving up.
@@ -126,17 +147,39 @@ object OstoraClient {
         return ByteArray(v.length / 2) { i -> ((Character.digit(v[i * 2], 16) shl 4) + Character.digit(v[i * 2 + 1], 16)).toByte() }
     }
 
-    private fun category(cfg: OstoraConfig, id: String): CategoryAnswer {
-        val (code, root) = get(cfg, baseUrl(cfg) + "/category/" + id)
-        if (code == 0) return CategoryAnswer.Error("network error reaching the source")
-        if (code == 404) return CategoryAnswer.NotFound
-        if (root == null) return CategoryAnswer.Error("source replied $code but the body did not decrypt (check AES_KEY / AES_IV)")
-        val data = root.optJSONObject("data")
-        if (code != 200 || data == null) {
-            val message = root.optString("message").ifBlank { "http $code" }
-            return CategoryAnswer.Error("source said: $message")
+    private sealed class Pages {
+        class Found(val rows: List<JSONObject>, val name: String) : Pages()
+        object Empty : Pages()
+        class Error(val reason: String) : Pages()
+    }
+
+    /** Every page of one category, the way the wrapper walks data.pagination.pages. */
+    private fun allPages(cfg: OstoraConfig, id: String): Pages {
+        val rows = ArrayList<JSONObject>()
+        var name = ""
+        var page = 1
+        var pages = 1
+        while (page <= minOf(pages, MAX_PAGES)) {
+            val url = baseUrl(cfg) + "/category/" + id + if (page == 1) "" else "?page=" + page
+            val (code, root) = get(cfg, url)
+            if (code == 0) return Pages.Error("network error reaching the source")
+            if (code == 404) return Pages.Empty
+            if (root == null) {
+                return Pages.Error("source replied $code but the body did not decrypt (check AES_KEY / AES_IV)")
+            }
+            val data = root.optJSONObject("data")
+            if (code != 200 || data == null) {
+                val message = root.optString("message").ifBlank { "http $code" }
+                return Pages.Error("source said: " + message)
+            }
+            if (name.isEmpty()) name = data.optString("name")
+            val items = data.optJSONArray("items") ?: break
+            for (i in 0 until items.length()) items.optJSONObject(i)?.let { rows.add(it) }
+            data.optJSONObject("pagination")?.optString("pages")?.toIntOrNull()?.let { pages = it }
+            page++
         }
-        return CategoryAnswer.Found(root)
+        if (rows.isEmpty()) return Pages.Empty
+        return Pages.Found(rows, name.ifBlank { "Ostora" })
     }
 
     /** Sweeps the section listings once, then answers from memory. */
@@ -168,17 +211,10 @@ object OstoraClient {
 
     // ---------------------------------------------------------------- mapping
 
-    private fun toPlaylist(cfg: OstoraConfig, root: JSONObject, via: String): OstoraResult {
-        val data = root.optJSONObject("data") ?: root
-        val items = data.optJSONArray("items")
-            ?: return OstoraResult.Failure("the source returned no list for this work")
-        val list = ArrayList<PlaylistItem>(items.length())
-        for (i in 0 until items.length()) {
-            val row = items.optJSONObject(i) ?: continue
-            toItem(cfg, row)?.let { list.add(it) }
-        }
+    private fun toPlaylist(cfg: OstoraConfig, rows: List<JSONObject>, name: String, via: String): OstoraResult {
+        val list = ArrayList<PlaylistItem>(rows.size)
+        for (row in rows) toItem(cfg, row)?.let { list.add(it) }
         if (list.isEmpty()) return OstoraResult.Failure("no playable streams in this work")
-        val name = data.optString("name").ifBlank { "Ostora" }
         return OstoraResult.Success(name, list, via)
     }
 

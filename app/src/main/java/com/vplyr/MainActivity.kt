@@ -231,8 +231,19 @@ class MainActivity : ComponentActivity() {
             lifecycleScope.launch {
                 when (val result = com.vplyr.extractor.OstoraClient.openWork(config, ostoraId)) {
                     is com.vplyr.extractor.OstoraResult.Success -> {
-                        viewModel.loadPlaylist(result.items)
-                        mainViewModel.enterPlayer()
+                        if (wantsDownload) {
+                            // same route the data= blob takes for mode=download
+                            val spec = runCatching { viewModel.resolveDeepLinkDownload(result.items) }.getOrNull()
+                            if (spec != null) {
+                                mainViewModel.downloadDeepLink(spec)
+                            } else {
+                                mainViewModel.showMain()
+                                viewModel.setError("Ostora: this work cannot be queued as a download")
+                            }
+                        } else {
+                            viewModel.loadPlaylist(result.items)
+                            mainViewModel.enterPlayer()
+                        }
                     }
                     is com.vplyr.extractor.OstoraResult.Failure -> {
                         mainViewModel.showMain()
