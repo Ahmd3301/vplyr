@@ -271,9 +271,9 @@ private fun BrandPill(vm: MainViewModel, s: MainUiState) {
     Row(
         Modifier
             .height(Dimens.pillHeight)
-            .clip(RoundedCornerShape(20.dp))
-            .background(t.surf)
-            .border(1.dp, t.bd, RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(12.dp))
+            .background(t.card)
+            .border(1.dp, t.bd, RoundedCornerShape(12.dp))
             .padding(3.dp)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -288,7 +288,7 @@ private fun BrandPill(vm: MainViewModel, s: MainUiState) {
             Modifier
                 .height(34.dp)
                 .widthIn(min = 34.dp)
-                .clip(RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(8.dp))
                 .background(t.pill)
                 .padding(horizontal = if (back) 0.dp else 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -319,9 +319,9 @@ private fun ActionsPill(vm: MainViewModel, s: MainUiState) {
     Row(
         Modifier
             .height(Dimens.pillHeight)
-            .clip(RoundedCornerShape(20.dp))
-            .background(t.surf)
-            .border(1.dp, t.bd, RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(12.dp))
+            .background(t.card)
+            .border(1.dp, t.bd, RoundedCornerShape(12.dp))
             .padding(3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -345,9 +345,9 @@ private fun SearchBar(vm: MainViewModel, s: MainUiState, morph: Float) {
                 scaleY = 0.88f + 0.12f * morph
                 transformOrigin = TransformOrigin(1f, 0.5f)
             }
-            .clip(RoundedCornerShape(20.dp))
-            .background(t.surf)
-            .border(1.dp, t.bd, RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(12.dp))
+            .background(t.card)
+            .border(1.dp, t.bd, RoundedCornerShape(12.dp))
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -409,9 +409,9 @@ private fun TabBar(vm: MainViewModel, s: MainUiState, pagerState: PagerState) {
         Modifier
             .fillMaxWidth()
             .height(Dimens.tabBarHeight)
-            .clip(RoundedCornerShape(17.dp))
-            .background(t.surf)
-            .border(1.dp, t.bd, RoundedCornerShape(17.dp)),
+            .clip(RoundedCornerShape(12.dp))
+            .background(t.card)
+            .border(1.dp, t.bd, RoundedCornerShape(12.dp)),
     ) {
         // Sliding indicator. The pager position is read inside the draw phase
         // only, so a swipe moves the pill without recomposing the screen on
@@ -995,7 +995,7 @@ private fun SetCard(content: @Composable () -> Unit) {
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(Dimens.cardRadius))
-            .background(t.surf)
+            .background(t.card)
             .border(1.dp, t.bd, RoundedCornerShape(Dimens.cardRadius)),
     ) {
         content()
@@ -1199,9 +1199,9 @@ private fun MenuOverlay(vm: MainViewModel, s: MainUiState, topOffset: Dp) {
                     scaleY = 0.9f + 0.1f * anim
                     transformOrigin = TransformOrigin(1f, 0f)
                 }
-                .clip(RoundedCornerShape(20.dp))
-                .background(t.surf)
-                .border(1.dp, t.bd, RoundedCornerShape(20.dp)),
+                .clip(RoundedCornerShape(12.dp))
+                .background(t.card)
+                .border(1.dp, t.bd, RoundedCornerShape(12.dp)),
         ) {
             MenuItem(
                 icon = if (s.day) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
@@ -1254,7 +1254,7 @@ private fun ConfirmDialog(onCancel: () -> Unit, onConfirm: () -> Unit) {
                 .padding(24.dp)
                 .widthIn(max = 320.dp)
                 .clip(RoundedCornerShape(18.dp))
-                .background(t.surf)
+                .background(t.card)
                 .border(1.dp, t.bd, RoundedCornerShape(18.dp))
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                 .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 14.dp),
@@ -1366,7 +1366,7 @@ private fun DownloadOptionsSheet(vm: MainViewModel, pending: MainViewModel.Pendi
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
-                .background(t.surf)
+                .background(t.card)
                 .border(1.dp, t.bd, RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
                 .navigationBarsPadding()
                 .padding(horizontal = Dimens.gap)
@@ -1474,9 +1474,9 @@ private fun DownloadOptionsSheet(vm: MainViewModel, pending: MainViewModel.Pendi
                     Modifier
                         .weight(1f)
                         .height(44.dp)
-                        .clip(RoundedCornerShape(13.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .background(t.bg)
-                        .border(1.dp, t.bd, RoundedCornerShape(13.dp))
+                        .border(1.dp, t.bd, RoundedCornerShape(10.dp))
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                             vm.dismissDownloadOptions()
                         },
@@ -1488,9 +1488,9 @@ private fun DownloadOptionsSheet(vm: MainViewModel, pending: MainViewModel.Pendi
                     Modifier
                         .weight(1.4f)
                         .height(44.dp)
-                        .clip(RoundedCornerShape(13.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .background(t.pill)
-                        .border(1.dp, t.bd, RoundedCornerShape(13.dp))
+                        .border(1.dp, t.bd, RoundedCornerShape(10.dp))
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                             vm.confirmPendingDownload()
                         },

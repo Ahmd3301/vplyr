@@ -31,7 +31,7 @@ object PlyrColors {
     val RangePlayed = Main
     val RangeThumb = night.tx
     val RangeThumbActiveRing = night.rim
-    val MenuBackground = night.surf
+    val MenuBackground = night.card
     val MenuText = night.tx
     val MenuArrow = night.sub
     val MenuBorder = night.bd
@@ -56,13 +56,13 @@ object PlyrColors {
     val VolumeTrack = RangeTrack
     val VolumeFill = RangePlayed
     val ButtonIdleBackground = Color.Transparent
-    val ButtonActiveBackground = night.pill
-    val TitleBackground = night.bgDim
+    val ButtonActiveBackground = night.card
+    val TitleBackground = night.card
     val TitleHoverBackground = night.pill
-    val ServerToggleBackground = night.bgDim
-    val ServerChipBackground = night.bgDim
+    val ServerToggleBackground = night.card
+    val ServerChipBackground = night.card
     val ServerChipActiveBackground = night.pill
-    val PlaylistItemBackground = night.bgDim
+    val PlaylistItemBackground = night.card
     val PlaylistItemActiveBackground = night.pill
     val SettingsBackground = MenuBackground
     val SettingsArrow = MenuArrow
@@ -75,8 +75,8 @@ object PlyrColors {
 }
 
 object PlyrDimens {
-    val CornerRadiusPlaylistItem = 8.dp
-    val CornerRadiusTooltip = 8.dp
+    val CornerRadiusPlaylistItem = 6.dp
+    val CornerRadiusTooltip = 6.dp
 
     val ControlsBarMinHeight = 48.dp
     val ControlsBarPaddingStart = 20.dp
@@ -87,7 +87,7 @@ object PlyrDimens {
     val ButtonSize = 32.dp
     val ButtonIconSize = 18.dp
     val ButtonPadding = 7.dp
-    val ButtonCornerRadius = 8.dp
+    val ButtonCornerRadius = 6.dp
 
     val SeekbarTouchHeight = 19.dp
     val SeekbarTrackHeight = 5.dp
