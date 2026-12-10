@@ -1363,9 +1363,7 @@ private fun MenuOverlay(vm: MainViewModel, s: MainUiState, topOffset: Dp, anim: 
                     scaleY = fromY + (1f - fromY) * anim
                     transformOrigin = TransformOrigin(1f, 0f)
                 }
-                .clip(RoundedCornerShape(12.dp))
-                .background(t.card)
-                .border(1.dp, t.bd, RoundedCornerShape(12.dp)),
+                .surfPanel(RoundedCornerShape(20.dp), t.surf, t.bd, t.sh, t.rim),
         ) {
             MenuItem(
                 icon = if (s.day) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
@@ -1415,7 +1413,10 @@ private fun MenuItem(
             .fillMaxWidth()
             .graphicsLayer {
                 alpha = enter.value
-                translationY = (1f - enter.value) * with(density) { 6.dp.toPx() }
+                translationY = (1f - enter.value) * with(density) { (-6).dp.toPx() }
+                val k = 0.97f + 0.03f * enter.value
+                scaleX = k
+                scaleY = k
             }
             .background(if (pressed) t.pill else Color.Transparent)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
