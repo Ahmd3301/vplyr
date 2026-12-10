@@ -26,7 +26,7 @@ object PlyrColors {
     val ControlColor = night.tx
     val ControlsGradientTop = Color.Transparent
     val ControlsGradientBottom = night.bgDim
-    val RangeTrack = night.rim
+    val RangeTrack = Main.copy(alpha = 0.22f)
     val RangeBuffered = Main.copy(alpha = 0.28f)
     val RangePlayed = Main
     val RangeThumb = night.tx

@@ -65,6 +65,53 @@ internal object StreamType {
     }
 
     private fun sniff(uri: String, headers: Map<String, String>): String {
+        val (type, body) = head(uri, headers) ?: return ""
+        return when {
+            type.contains("mpegurl") -> MimeTypes.APPLICATION_M3U8
+            type.contains("dash+xml") -> MimeTypes.APPLICATION_MPD
+            body.trimStart().startsWith("#EXTM3U") -> MimeTypes.APPLICATION_M3U8
+            body.contains("<MPD") -> MimeTypes.APPLICATION_MPD
+            else -> ""
+        }
+    }
+
+    /**
+     * True when this URI is an HLS playlist that is still growing, i.e. a live
+     * channel. Follows one master-playlist hop to the first variant.
+     *
+     * A live playlist must never be served from the disk cache. A cached copy
+     * keeps listing segments the CDN has already dropped, so playback runs to
+     * the end of that window and then dies with an IO error - which is exactly
+     * what a live stream stopping after twenty-odd seconds looks like.
+     */
+    suspend fun isLiveHls(uri: String, headers: Map<String, String> = emptyMap()): Boolean =
+        withContext(Dispatchers.IO) {
+            liveCache[uri] ?: probeLive(uri, headers, 0).also { liveCache[uri] = it }
+        }
+
+    private val liveCache = ConcurrentHashMap<String, Boolean>()
+
+    private fun probeLive(uri: String, headers: Map<String, String>, depth: Int): Boolean {
+        val (_, body) = head(uri, headers) ?: return false
+        if (!body.trimStart().startsWith("#EXTM3U")) return false
+        if (body.contains("#EXT-X-ENDLIST")) return false
+        if (body.contains("#EXTINF")) return true
+        if (depth >= 1) return false
+        val variant = body.lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
+            ?: return false
+        return probeLive(resolve(uri, variant), headers, depth + 1)
+    }
+
+    private fun resolve(base: String, relative: String): String = try {
+        java.net.URI(base).resolve(relative).toString()
+    } catch (t: Throwable) {
+        base.substringBeforeLast('/') + "/" + relative
+    }
+
+    /** First bytes of a URI, with the player's own headers, or null on any failure. */
+    private fun head(uri: String, headers: Map<String, String>): Pair<String, String>? {
         var connection: HttpURLConnection? = null
         return try {
             connection = (URL(uri).openConnection() as HttpURLConnection).apply {
@@ -72,7 +119,7 @@ internal object StreamType {
                 connectTimeout = 4000
                 readTimeout = 4000
                 requestMethod = "GET"
-                setRequestProperty("Range", "bytes=0-2047")
+                setRequestProperty("Range", "bytes=0-4095")
                 setRequestProperty("Accept", "*/*")
                 if (headers.keys.none { it.equals("User-Agent", true) }) {
                     setRequestProperty("User-Agent", PROBE_UA)
@@ -85,20 +132,14 @@ internal object StreamType {
             val type = conn.contentType?.lowercase().orEmpty()
             val body = runCatching {
                 conn.inputStream.use { input ->
-                    val buffer = ByteArray(2048)
+                    val buffer = ByteArray(4096)
                     val read = input.read(buffer)
                     if (read > 0) String(buffer, 0, read, Charsets.UTF_8) else ""
                 }
             }.getOrDefault("")
-            when {
-                type.contains("mpegurl") -> MimeTypes.APPLICATION_M3U8
-                type.contains("dash+xml") -> MimeTypes.APPLICATION_MPD
-                body.trimStart().startsWith("#EXTM3U") -> MimeTypes.APPLICATION_M3U8
-                body.contains("<MPD") -> MimeTypes.APPLICATION_MPD
-                else -> ""
-            }
+            type to body
         } catch (t: Throwable) {
-            ""
+            null
         } finally {
             runCatching { connection?.disconnect() }
         }

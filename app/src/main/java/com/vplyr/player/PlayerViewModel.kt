@@ -169,6 +169,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         SmartCacheDataSource(cacheDataSourceFactory.createDataSource(), dataSourceFactory.createDataSource())
     }
     private val mediaSourceFactory = DefaultMediaSourceFactory(smartCacheFactory)
+        // Live streams lose a segment every few seconds; one refused request
+        // must not end playback. Six retries with backoff.
+        .setLoadErrorHandlingPolicy(
+            androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(6),
+        )
         .setDrmSessionManagerProvider { mediaItem ->
             val drmConfiguration = mediaItem.localConfiguration?.drmConfiguration
             val licenseUri = drmConfiguration?.licenseUri?.toString().orEmpty()
@@ -409,7 +414,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             item.userAgent?.takeIf { it.isNotBlank() }?.let { put("User-Agent", it) }
             item.referer?.takeIf { it.isNotBlank() }?.let { put("Referer", it) }
         }
-        StreamType.mimeTypeFor(media.uri, probeHeaders)?.let { builder.setMimeType(it) }
+        val probedType = StreamType.mimeTypeFor(media.uri, probeHeaders)
+        probedType?.let { builder.setMimeType(it) }
+        if (probedType == MimeTypes.APPLICATION_M3U8) markIfLiveHls(media.uri, probeHeaders)
 
         if (media.clearKey != null) {
             val licenseUri = maybeAugmentClearKeyWithManifestKids(media.uri, media.clearKey.licenseUri, item)
@@ -1627,8 +1634,19 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             item.userAgent?.takeIf { it.isNotBlank() }?.let { put("User-Agent", it) }
             item.referer?.takeIf { it.isNotBlank() }?.let { put("Referer", it) }
         }
-        StreamType.mimeTypeFor(item.src, probeHeaders)?.let { builder.setMimeType(it) }
+        val probedType = StreamType.mimeTypeFor(item.src, probeHeaders)
+        probedType?.let { builder.setMimeType(it) }
+        if (probedType == MimeTypes.APPLICATION_M3U8) markIfLiveHls(item.src, probeHeaders)
         return builder.build()
+    }
+
+    /**
+     * Keeps a live HLS stream off the disk cache. Without this the player reads
+     * a cached playlist listing segments the CDN has already dropped, plays to
+     * the end of that window and stops with an IO error.
+     */
+    private suspend fun markIfLiveHls(uri: String, headers: Map<String, String>) {
+        if (StreamType.isLiveHls(uri, headers)) LiveStreamsStore.markLive(uri)
     }
 
     private suspend fun awaitChallengeClearance(url: String): Boolean {
