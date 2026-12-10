@@ -274,6 +274,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             }
             _uiState.update { it.copy(isBuffering = buffering, playbackEnded = playbackState == Player.STATE_ENDED) }
             if (playbackState == Player.STATE_READY) {
+                pendingOrderProbeHost?.let { host ->
+                    pendingOrderProbeHost = null
+                    android.util.Log.i("VplyrDrm", "swapped order plays for " + host)
+                }
                 refreshQualityOptions()
                 refreshTrackOptions()
                 updateVideoSize()
@@ -294,6 +298,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            if (retrySwappedClearKey(error)) return
             val message = extractDetailedErrorMessage(error)
             _uiState.update { it.copy(errorMessage = message) }
         }
@@ -407,8 +412,56 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private suspend fun buildDirectMediaItem(item: PlaylistItem): MediaItem {
-        val media = parseMediaSource(item)
+    private var pendingOrderProbeHost: String? = null
+
+    /**
+     * One retry, once per URL. A decoding failure while a ClearKey pair is
+     * active is what a swapped key/kid looks like, so the same URL is tried
+     * once with the pair the other way round. No loop: the second failure on
+     * that URL is reported as before.
+     */
+    private fun retrySwappedClearKey(error: PlaybackException): Boolean {
+        if (error.errorCode != PlaybackException.ERROR_CODE_DECODING_FAILED) return false
+        val state = _uiState.value
+        val index = state.currentIndex
+        val item = state.playlist.getOrNull(index) ?: return false
+        val key = item.drmKey ?: return false
+        val kid = item.drmKid ?: return false
+        val host = ClearKeyOrder.hostOf(item.src)
+        if (!ClearKeyOrder.claimRetry(item.src)) {
+            android.util.Log.w("VplyrDrm", "both key/kid orders failed for " + item.src.take(90))
+            ClearKeyOrder.markSwapped(host, false)
+            return false
+        }
+        val position = player.currentPosition.coerceAtLeast(0L)
+        val swappedItem = item.copy(drmKey = kid, drmKid = key)
+        val next = state.playlist.toMutableList().also { it[index] = swappedItem }
+        android.util.Log.i(
+            "VplyrDrm",
+            "decoding failed with the pair as sent, retrying once swapped: " + item.src.take(90),
+        )
+        ClearKeyOrder.markSwapped(host, true)
+        pendingOrderProbeHost = host
+        _uiState.update { it.copy(playlist = next, errorMessage = null) }
+        viewModelScope.launch {
+            val mediaItems = next.map { withContext(Dispatchers.IO) { buildDirectMediaItem(it, applyLearnedOrder = false) } }
+            player.setMediaItems(mediaItems, index, position)
+            player.prepare()
+            player.playWhenReady = true
+        }
+        return true
+    }
+
+    /** The pair is swapped up front once this host has taught us that it needs it. */
+    private fun withLearnedOrder(item: PlaylistItem): PlaylistItem {
+        val key = item.drmKey ?: return item
+        val kid = item.drmKid ?: return item
+        if (!ClearKeyOrder.isSwapped(ClearKeyOrder.hostOf(item.src))) return item
+        return item.copy(drmKey = kid, drmKid = key)
+    }
+
+    private suspend fun buildDirectMediaItem(item: PlaylistItem, applyLearnedOrder: Boolean = true): MediaItem {
+        val media = parseMediaSource(if (applyLearnedOrder) withLearnedOrder(item) else item)
         val builder = MediaItem.Builder()
             .setUri(Uri.parse(media.uri))
             .setMediaId(item.src)
@@ -1638,8 +1691,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     @OptIn(UnstableApi::class)
     private suspend fun buildStreamMediaItem(item: PlaylistItem): MediaItem {
+        val ordered = withLearnedOrder(item)
         val builder = MediaItem.Builder()
-            .setUri(Uri.parse(item.src))
+            .setUri(Uri.parse(ordered.src))
             .setMediaId(item.src)
             .setMediaMetadata(
                 androidx.media3.common.MediaMetadata.Builder()
@@ -1647,12 +1701,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     .build(),
             )
         val probeHeaders = buildMap {
-            item.userAgent?.takeIf { it.isNotBlank() }?.let { put("User-Agent", it) }
+            ordered.userAgent?.takeIf { it.isNotBlank() }?.let { put("User-Agent", it) }
             item.referer?.takeIf { it.isNotBlank() }?.let { put("Referer", it) }
         }
-        val probedType = StreamType.mimeTypeFor(item.src, probeHeaders)
+        val probedType = StreamType.mimeTypeFor(ordered.src, probeHeaders)
         probedType?.let { builder.setMimeType(it) }
-        if (probedType == MimeTypes.APPLICATION_M3U8) markIfLiveHls(item.src, probeHeaders)
+        if (probedType == MimeTypes.APPLICATION_M3U8) markIfLiveHls(ordered.src, probeHeaders)
         return builder.build()
     }
 
