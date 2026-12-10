@@ -143,10 +143,24 @@ jobs:
             adb shell am start -W -n com.vplyr/.MainActivity
             sleep 6
             adb exec-out screencap -p > shot-home.png
-            ls -l shot-home.png
+            # search state: tap the search button in the actions pill, dismiss the
+            # keyboard without closing the bar, then capture
+            adb shell input tap 914 218
+            sleep 2
+            adb shell input keyevent 111 || true
+            sleep 1
+            adb exec-out screencap -p > shot-search.png
+            # menu state: relaunch clean, then tap the overflow button
+            adb shell am force-stop com.vplyr
+            adb shell am start -W -n com.vplyr/.MainActivity
+            sleep 5
+            adb shell input tap 1004 218
+            sleep 2
+            adb exec-out screencap -p > shot-menu.png
+            ls -l shot-*.png
 
       - uses: actions/upload-artifact@v4
         with:
           name: vplyr-home-shot
-          path: shot-home.png
+          path: shot-*.png
           if-no-files-found: error

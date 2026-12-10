@@ -342,7 +342,7 @@ private fun BrandPill(vm: MainViewModel, s: MainUiState) {
             if (!back) {
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = "vplyr",
+                    text = "Video Player",
                     color = t.p1,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.Bold,
@@ -574,6 +574,7 @@ private fun StreamPage(vm: MainViewModel, s: MainUiState, topPad: Dp = Dimens.ga
                 onValueChange = { vm.setField(Field.Url, it) },
                 placeholder = "MP4, M3U8, MPD...",
                 keyboardType = KeyboardType.Uri,
+                isLast = true,
                 trailing = {
                     SmallIconButton(Icons.Rounded.ContentPaste, "Paste") {
                         clipboard.getText()?.text?.let { vm.setField(Field.Url, it) }
@@ -615,6 +616,7 @@ private fun StreamPage(vm: MainViewModel, s: MainUiState, topPad: Dp = Dimens.ga
                 value = s.extraHeaders,
                 onValueChange = { vm.setField(Field.ExtraHeaders, it) },
                 placeholder = "Authorization: Bearer ... ; Cookie: ...",
+                isLast = true,
             )
         }
 
@@ -649,6 +651,7 @@ private fun StreamPage(vm: MainViewModel, s: MainUiState, topPad: Dp = Dimens.ga
                         value = s.drmKid,
                         onValueChange = { vm.setField(Field.DrmKid, it) },
                         placeholder = "Hex or Base64 KID",
+                        isLast = true,
                     )
                 }
                 DrmKind.PLAYREADY, DrmKind.WIDEVINE -> {
@@ -659,6 +662,7 @@ private fun StreamPage(vm: MainViewModel, s: MainUiState, topPad: Dp = Dimens.ga
                         onValueChange = { vm.setField(Field.LicenseUrl, it) },
                         placeholder = "https://license.example.com/...",
                         keyboardType = KeyboardType.Uri,
+                        isLast = true,
                     )
                 }
                 DrmKind.NONE -> Unit
@@ -1053,6 +1057,7 @@ private fun FieldRow(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
+    isLast: Boolean = false,
     keyboardType: KeyboardType = KeyboardType.Text,
     trailing: (@Composable () -> Unit)? = null,
 ) {
@@ -1061,7 +1066,12 @@ private fun FieldRow(
         Modifier
             .fillMaxWidth()
             .heightIn(min = Dimens.rowMinHeight)
-            .padding(horizontal = 14.dp, vertical = 9.dp),
+            .padding(
+                start = 14.dp,
+                end = 14.dp,
+                top = 9.dp,
+                bottom = if (isLast) 12.dp else 9.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) {
@@ -1145,7 +1155,7 @@ private fun DrmPill(label: String, active: Boolean, modifier: Modifier = Modifie
             .height(30.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(if (active) t.pill else t.hv)
-            .border(1.dp, if (active) t.p1.copy(alpha = 0.32f) else Color.Transparent, RoundedCornerShape(10.dp))
+            .border(1.dp, if (active) t.p1.copy(alpha = 0.32f) else t.bd, RoundedCornerShape(10.dp))
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
             .padding(horizontal = 11.dp),
         contentAlignment = Alignment.Center,
@@ -1169,7 +1179,8 @@ private fun SmallIconButton(icon: ImageVector, label: String, onClick: () -> Uni
         Modifier
             .size(34.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(if (pressed) t.pill else Color.Transparent)
+            .background(if (pressed) t.pill else t.surf)
+            .border(1.dp, t.bd, RoundedCornerShape(10.dp))
             .clickable(interactionSource = interaction, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
