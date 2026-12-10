@@ -27,7 +27,7 @@ object PlyrColors {
     val ControlsGradientTop = Color.Transparent
     val ControlsGradientBottom = night.bgDim
     val RangeTrack = night.rim
-    val RangeBuffered = night.gapBg
+    val RangeBuffered = Main.copy(alpha = 0.28f)
     val RangePlayed = Main
     val RangeThumb = night.tx
     val RangeThumbActiveRing = night.rim
@@ -42,7 +42,7 @@ object PlyrColors {
     val TooltipText = night.tx
     val CaptionBackground = night.bgDim
     val CaptionText = night.tx
-    val LoadingStripe = night.gapBg
+    val LoadingStripe = Main.copy(alpha = 0.35f)
 
     // Backward-compat aliases used by remaining components
     val Background = VideoBackground
