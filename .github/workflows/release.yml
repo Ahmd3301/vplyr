@@ -140,6 +140,9 @@ jobs:
           script: |
             set -e
             adb install -r app/build/outputs/apk/release/app-release.apk
+            # grant notifications up front: the system permission dialog appears
+            # over the first interaction and swallows the taps and the frame
+            adb shell pm grant com.vplyr android.permission.POST_NOTIFICATIONS
             adb shell am start -W -n com.vplyr/.MainActivity
             sleep 10
             adb exec-out screencap -p > shot-home.png
