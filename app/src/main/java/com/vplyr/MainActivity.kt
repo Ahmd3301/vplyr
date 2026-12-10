@@ -223,6 +223,26 @@ class MainActivity : ComponentActivity() {
         val wantsDownload = uri.getQueryParameter("mode")?.equals("download", ignoreCase = true) == true ||
             uri.getQueryParameter("dl") == "1"
 
+        // Ostora: the bot hands over the work id only, and the app fetches the
+        // list itself with the values from settings.
+        val ostoraId = uri.getQueryParameter("ostora") ?: uri.getQueryParameter("work")
+        if (uri.scheme == "vplyr" && uri.host == "open" && !ostoraId.isNullOrBlank()) {
+            val config = mainViewModel.ostoraConfig()
+            lifecycleScope.launch {
+                when (val result = com.vplyr.extractor.OstoraClient.openWork(config, ostoraId)) {
+                    is com.vplyr.extractor.OstoraResult.Success -> {
+                        viewModel.loadPlaylist(result.items)
+                        mainViewModel.enterPlayer()
+                    }
+                    is com.vplyr.extractor.OstoraResult.Failure -> {
+                        mainViewModel.showMain()
+                        viewModel.setError("Ostora: " + result.reason)
+                    }
+                }
+            }
+            return
+        }
+
         if (uri.scheme == "vplyr" && uri.host == "open") {
             when (val result = DeepLinkParser.parse(uri.getQueryParameter("data"))) {
                 is DeepLinkResult.Success -> {

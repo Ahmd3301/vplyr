@@ -33,6 +33,7 @@ enum class Screen { MAIN, PLAYER }
 
 enum class Field {
     Title, Url, Referer, UserAgent, Origin, ExtraHeaders, DrmKey, DrmKid, LicenseUrl,
+    OstoraBase, OstoraUa, OstoraKey, OstoraIv,
 }
 
 enum class DrmKind(val id: String, val label: String) {
@@ -64,6 +65,10 @@ data class MainUiState(
     val drmKey: String = "",
     val drmKid: String = "",
     val licenseUrl: String = "",
+    val ostoraBase: String = "",
+    val ostoraUa: String = "",
+    val ostoraKey: String = "",
+    val ostoraIv: String = "",
     val cacheSize: String = "",
     val message: String? = null,
     val resumingFromMs: Long = 0L,
@@ -85,6 +90,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         MainUiState(
             day = prefs.getBoolean("day", false),
             userAgent = prefs.getString("user_agent", "") ?: "",
+            ostoraBase = prefs.getString("ostora_base", com.vplyr.extractor.OstoraDefaults.BASE)
+                ?: com.vplyr.extractor.OstoraDefaults.BASE,
+            ostoraUa = prefs.getString("ostora_ua", com.vplyr.extractor.OstoraDefaults.UA)
+                ?: com.vplyr.extractor.OstoraDefaults.UA,
+            ostoraKey = prefs.getString("ostora_key", com.vplyr.extractor.OstoraDefaults.AES_KEY)
+                ?: com.vplyr.extractor.OstoraDefaults.AES_KEY,
+            ostoraIv = prefs.getString("ostora_iv", com.vplyr.extractor.OstoraDefaults.AES_IV)
+                ?: com.vplyr.extractor.OstoraDefaults.AES_IV,
         ),
     )
     val ui: StateFlow<MainUiState> = _ui.asStateFlow()
@@ -172,8 +185,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             Field.DrmKey -> s.copy(drmKey = value)
             Field.DrmKid -> s.copy(drmKid = value)
             Field.LicenseUrl -> s.copy(licenseUrl = value)
+            Field.OstoraBase -> s.copy(ostoraBase = value)
+            Field.OstoraUa -> s.copy(ostoraUa = value)
+            Field.OstoraKey -> s.copy(ostoraKey = value)
+            Field.OstoraIv -> s.copy(ostoraIv = value)
         }
-        if (field == Field.UserAgent) prefs.edit().putString("user_agent", value).apply()
+        when (field) {
+            Field.UserAgent -> prefs.edit().putString("user_agent", value).apply()
+            Field.OstoraBase -> prefs.edit().putString("ostora_base", value).apply()
+            Field.OstoraUa -> prefs.edit().putString("ostora_ua", value).apply()
+            Field.OstoraKey -> prefs.edit().putString("ostora_key", value).apply()
+            Field.OstoraIv -> prefs.edit().putString("ostora_iv", value).apply()
+            else -> Unit
+        }
+    }
+
+    /** The four values the Ostora fetch uses, as they stand in settings right now. */
+    fun ostoraConfig(): com.vplyr.extractor.OstoraConfig {
+        val s = _ui.value
+        return com.vplyr.extractor.OstoraConfig(
+            base = s.ostoraBase,
+            userAgent = s.ostoraUa,
+            aesKey = s.ostoraKey,
+            aesIv = s.ostoraIv,
+        )
     }
 
     fun setDrm(kind: DrmKind) {

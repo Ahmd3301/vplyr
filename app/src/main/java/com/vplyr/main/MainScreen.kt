@@ -1070,6 +1070,40 @@ private fun SettingsPage(vm: MainViewModel, s: MainUiState, topPad: Dp = Dimens.
         }
         Spacer(Modifier.height(10.dp))
         SetCard {
+            SetTitle("الأسطورة")
+            FieldRow(
+                icon = Icons.Rounded.Public,
+                label = "BASE",
+                value = s.ostoraBase,
+                onValueChange = { vm.setField(Field.OstoraBase, it) },
+                placeholder = "https://.../api/v6.2",
+                keyboardType = KeyboardType.Uri,
+            )
+            FieldRow(
+                icon = Icons.Rounded.Devices,
+                label = "UA",
+                value = s.ostoraUa,
+                onValueChange = { vm.setField(Field.OstoraUa, it) },
+                placeholder = "ostora-5.5",
+            )
+            FieldRow(
+                icon = Icons.Rounded.Key,
+                label = "AES_KEY",
+                value = s.ostoraKey,
+                onValueChange = { vm.setField(Field.OstoraKey, it) },
+                placeholder = "64 hex characters",
+            )
+            FieldRow(
+                icon = Icons.Rounded.Key,
+                label = "AES_IV",
+                value = s.ostoraIv,
+                onValueChange = { vm.setField(Field.OstoraIv, it) },
+                placeholder = "32 hex characters",
+                isLast = true,
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        SetCard {
             SetTitle("Storage")
             SettingsRow(
                 icon = Icons.Rounded.Storage,
