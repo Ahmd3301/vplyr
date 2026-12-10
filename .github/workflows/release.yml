@@ -143,6 +143,29 @@ jobs:
             adb shell am start -W -n com.vplyr/.MainActivity
             sleep 10
             adb exec-out screencap -p > shot-home.png
+            # tab states: read the tab labels out of the live view tree so the
+            # taps land on the labels, then capture Stream, Download and frames
+            # from the middle of the slide between them
+            tap_text() {
+              local xy
+              xy=$(python3 .github/scripts/tap_text.py "$1") || { echo "MISS $1"; return 1; }
+              echo "tap $1 at $xy"
+              adb shell input tap $xy
+            }
+            tap_text Download || adb shell input tap 867 336
+            sleep 2
+            adb exec-out screencap -p > shot-tab-download.png
+            # mid-slide: slow the platform animator clock, tap back to Stream and
+            # capture while the pill is still travelling
+            adb shell settings put global animator_duration_scale 10
+            tap_text Stream || adb shell input tap 213 336
+            sleep 1
+            adb exec-out screencap -p > shot-tab-transition-a.png
+            sleep 1
+            adb exec-out screencap -p > shot-tab-transition-b.png
+            adb shell settings put global animator_duration_scale 1
+            sleep 3
+            adb exec-out screencap -p > shot-home-restored.png
             # search state: tap the search button in the actions pill, dismiss the
             # keyboard without closing the bar, then capture
             adb shell input tap 920 218

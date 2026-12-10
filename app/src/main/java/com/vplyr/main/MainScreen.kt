@@ -58,6 +58,9 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import com.vplyr.R
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -148,6 +151,29 @@ private fun Modifier.surfPanel(
         val h = 1.dp.toPx()
         drawLine(rim, Offset(0f, h / 2f), Offset(size.width, h / 2f), strokeWidth = h)
     }
+
+/** Material Symbols Rounded, subset to the glyphs this screen draws. */
+private val SymbolFont = FontFamily(Font(R.font.material_symbols_rounded))
+
+/**
+ * One Material Symbols glyph. The design loads the Symbols webfont and sets
+ * `FILL 1, wght 500, opsz 24`; the bundled font is instanced at exactly those
+ * axes, so this draws the same shape the HTML draws.
+ */
+@Composable
+private fun SymbolIcon(glyph: String, size: Dp, tint: Color) {
+    val sp = with(LocalDensity.current) { size.toSp() }
+    Box(Modifier.size(size), contentAlignment = Alignment.Center) {
+        Text(
+            text = glyph,
+            color = tint,
+            fontFamily = SymbolFont,
+            fontSize = sp,
+            lineHeight = sp,
+            maxLines = 1,
+        )
+    }
+}
 
 @Composable
 fun MainScreen(vm: MainViewModel) {
@@ -333,12 +359,16 @@ private fun BrandPill(vm: MainViewModel, s: MainUiState) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
-            Icon(
-                imageVector = if (back) Icons.Rounded.ArrowBack else Icons.Rounded.PlayCircle,
-                contentDescription = if (back) "Back" else "vplyr",
-                tint = t.p1,
-                modifier = Modifier.size(18.dp),
-            )
+            if (back) {
+                Icon(
+                    imageVector = Icons.Rounded.ArrowBack,
+                    contentDescription = "Back",
+                    tint = t.p1,
+                    modifier = Modifier.size(18.dp),
+                )
+            } else {
+                SymbolIcon("\uE1C4", 18.dp, t.p1)
+            }
             if (!back) {
                 Spacer(Modifier.width(6.dp))
                 Text(
@@ -364,8 +394,8 @@ private fun ActionsPill(vm: MainViewModel, s: MainUiState) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        CircleIconButton(Icons.Rounded.Search, "Search", enabled = !s.searchOpen) { vm.openSearch() }
-        CircleIconButton(Icons.Rounded.MoreVert, "More", enabled = !s.searchOpen) { vm.toggleMenu() }
+        CircleIconButton(Icons.Rounded.Search, "Search", enabled = !s.searchOpen, glyph = "\uEF7A") { vm.openSearch() }
+        CircleIconButton(Icons.Rounded.MoreVert, "More", enabled = !s.searchOpen, glyph = "\uE5D4") { vm.toggleMenu() }
     }
 }
 
@@ -407,7 +437,7 @@ private fun SearchBar(vm: MainViewModel, s: MainUiState, morph: Float) {
                 }
             },
         )
-        CircleIconButton(Icons.Rounded.Close, "Close search", enabled = true) {
+        CircleIconButton(Icons.Rounded.Close, "Close search", enabled = true, glyph = "\uE5CD") {
             focus.clearFocus()
             vm.closeSearch()
         }
@@ -419,6 +449,7 @@ private fun CircleIconButton(
     icon: ImageVector,
     label: String,
     enabled: Boolean = true,
+    glyph: String? = null,
     onClick: () -> Unit,
 ) {
     val t = LocalTokens.current
@@ -432,7 +463,8 @@ private fun CircleIconButton(
             .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, label, tint = if (pressed) t.p1 else t.sub, modifier = Modifier.size(18.dp))
+        if (glyph != null) SymbolIcon(glyph, 18.dp, if (pressed) t.p1 else t.sub)
+        else Icon(icon, label, tint = if (pressed) t.p1 else t.sub, modifier = Modifier.size(18.dp))
     }
 }
 
@@ -442,6 +474,9 @@ private fun TabBar(vm: MainViewModel, s: MainUiState, pagerState: PagerState) {
     val density = LocalDensity.current
     val labels = listOf("Stream", "History", "Download")
     var bounds by remember { mutableStateOf(listOf<androidx.compose.ui.geometry.Rect>()) }
+    // The design insets the tabs 3px inside the 34px bar (.sub-inner padding)
+    // and the pill rides inside that inset, so it never touches the bar edge.
+    val hInset = 3.dp
 
     Box(
         Modifier
@@ -476,7 +511,7 @@ private fun TabBar(vm: MainViewModel, s: MainUiState, pagerState: PagerState) {
                     .fillMaxHeight()
                     .padding(vertical = 3.dp)
                     .graphicsLayer {
-                        translationX = leftState.value
+                        translationX = leftState.value + with(density) { hInset.toPx() }
                         scaleX = if (base > 0f) widthState.value / base else 1f
                         transformOrigin = TransformOrigin(0f, 0.5f)
                     }
@@ -485,7 +520,7 @@ private fun TabBar(vm: MainViewModel, s: MainUiState, pagerState: PagerState) {
             )
         }
         Row(
-            Modifier.fillMaxSize().padding(horizontal = 3.dp),
+            Modifier.fillMaxSize().padding(horizontal = hInset),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             labels.forEachIndexed { index, label ->
@@ -562,6 +597,7 @@ private fun StreamPage(vm: MainViewModel, s: MainUiState, topPad: Dp = Dimens.ga
             SetTitle("Stream")
             FieldRow(
                 icon = Icons.Rounded.Title,
+                glyph = "\uE264",
                 label = "Title (Optional)",
                 value = s.title,
                 onValueChange = { vm.setField(Field.Title, it) },
@@ -569,6 +605,7 @@ private fun StreamPage(vm: MainViewModel, s: MainUiState, topPad: Dp = Dimens.ga
             )
             FieldRow(
                 icon = Icons.Rounded.Link,
+                glyph = "\uE250",
                 label = if (s.resumingFromMs > 0) "Stream URL - resumes at " + clock(s.resumingFromMs) else "Stream URL",
                 value = s.url,
                 onValueChange = { vm.setField(Field.Url, it) },
@@ -576,7 +613,7 @@ private fun StreamPage(vm: MainViewModel, s: MainUiState, topPad: Dp = Dimens.ga
                 keyboardType = KeyboardType.Uri,
                 isLast = true,
                 trailing = {
-                    SmallIconButton(Icons.Rounded.ContentPaste, "Paste") {
+                    SmallIconButton(Icons.Rounded.ContentPaste, "Paste", glyph = "\uE14F") {
                         clipboard.getText()?.text?.let { vm.setField(Field.Url, it) }
                     }
                 },
@@ -589,6 +626,7 @@ private fun StreamPage(vm: MainViewModel, s: MainUiState, topPad: Dp = Dimens.ga
             SetTitle("Headers")
             FieldRow(
                 icon = Icons.Rounded.Devices,
+                glyph = "\uE326",
                 label = "User-Agent",
                 value = s.userAgent,
                 onValueChange = { vm.setField(Field.UserAgent, it) },
@@ -596,6 +634,7 @@ private fun StreamPage(vm: MainViewModel, s: MainUiState, topPad: Dp = Dimens.ga
             )
             FieldRow(
                 icon = Icons.Rounded.Public,
+                glyph = "\uE80B",
                 label = "Referer",
                 value = s.referer,
                 onValueChange = { vm.setField(Field.Referer, it) },
@@ -604,6 +643,7 @@ private fun StreamPage(vm: MainViewModel, s: MainUiState, topPad: Dp = Dimens.ga
             )
             FieldRow(
                 icon = Icons.Rounded.Language,
+                glyph = "\uEA07",
                 label = "Origin",
                 value = s.origin,
                 onValueChange = { vm.setField(Field.Origin, it) },
@@ -612,6 +652,7 @@ private fun StreamPage(vm: MainViewModel, s: MainUiState, topPad: Dp = Dimens.ga
             )
             FieldRow(
                 icon = Icons.Rounded.Tune,
+                glyph = "\uE429",
                 label = "Extra Headers",
                 value = s.extraHeaders,
                 onValueChange = { vm.setField(Field.ExtraHeaders, it) },
@@ -640,6 +681,7 @@ private fun StreamPage(vm: MainViewModel, s: MainUiState, topPad: Dp = Dimens.ga
                 DrmKind.CLEARKEY -> {
                     FieldRow(
                         icon = Icons.Rounded.Key,
+                        glyph = "\uE73C",
                         label = "Key",
                         value = s.drmKey,
                         onValueChange = { vm.setField(Field.DrmKey, it) },
@@ -647,6 +689,7 @@ private fun StreamPage(vm: MainViewModel, s: MainUiState, topPad: Dp = Dimens.ga
                     )
                     FieldRow(
                         icon = Icons.Rounded.Fingerprint,
+                        glyph = "\uE90D",
                         label = "KID",
                         value = s.drmKid,
                         onValueChange = { vm.setField(Field.DrmKid, it) },
@@ -657,6 +700,7 @@ private fun StreamPage(vm: MainViewModel, s: MainUiState, topPad: Dp = Dimens.ga
                 DrmKind.PLAYREADY, DrmKind.WIDEVINE -> {
                     FieldRow(
                         icon = Icons.Rounded.VerifiedUser,
+                        glyph = "\uF013",
                         label = "License Server URL",
                         value = s.licenseUrl,
                         onValueChange = { vm.setField(Field.LicenseUrl, it) },
@@ -678,7 +722,7 @@ private fun StreamPage(vm: MainViewModel, s: MainUiState, topPad: Dp = Dimens.ga
                 background = LocalTokens.current.pill,
                 borderColor = LocalTokens.current.p1.copy(alpha = 0.3f),
             ) {
-                Icon(Icons.Rounded.PlayArrow, null, tint = LocalTokens.current.p1, modifier = Modifier.size(18.dp))
+                SymbolIcon("\uE037", 18.dp, LocalTokens.current.p1)
                 Spacer(Modifier.width(6.dp))
                 Text("Play", color = LocalTokens.current.p1, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
             }
@@ -689,7 +733,7 @@ private fun StreamPage(vm: MainViewModel, s: MainUiState, topPad: Dp = Dimens.ga
                     vm.download()
                 },
             ) {
-                Icon(Icons.Rounded.Download, null, tint = LocalTokens.current.tx, modifier = Modifier.size(18.dp))
+                SymbolIcon("\uF090", 18.dp, LocalTokens.current.tx)
                 Spacer(Modifier.width(6.dp))
                 Text("Download", color = LocalTokens.current.tx, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
             }
@@ -1060,6 +1104,7 @@ private fun FieldRow(
     isLast: Boolean = false,
     keyboardType: KeyboardType = KeyboardType.Text,
     trailing: (@Composable () -> Unit)? = null,
+    glyph: String? = null,
 ) {
     val t = LocalTokens.current
     Row(
@@ -1075,7 +1120,8 @@ private fun FieldRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = t.sub, modifier = Modifier.size(20.dp))
+            if (glyph != null) SymbolIcon(glyph, 20.dp, t.sub)
+            else Icon(icon, null, tint = t.sub, modifier = Modifier.size(20.dp))
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
@@ -1171,7 +1217,7 @@ private fun DrmPill(label: String, active: Boolean, modifier: Modifier = Modifie
 }
 
 @Composable
-private fun SmallIconButton(icon: ImageVector, label: String, onClick: () -> Unit) {
+private fun SmallIconButton(icon: ImageVector, label: String, glyph: String? = null, onClick: () -> Unit) {
     val t = LocalTokens.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -1184,7 +1230,8 @@ private fun SmallIconButton(icon: ImageVector, label: String, onClick: () -> Uni
             .clickable(interactionSource = interaction, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, label, tint = if (pressed) t.p1 else t.sub, modifier = Modifier.size(18.dp))
+        if (glyph != null) SymbolIcon(glyph, 18.dp, if (pressed) t.p1 else t.sub)
+        else Icon(icon, label, tint = if (pressed) t.p1 else t.sub, modifier = Modifier.size(18.dp))
     }
 }
 
