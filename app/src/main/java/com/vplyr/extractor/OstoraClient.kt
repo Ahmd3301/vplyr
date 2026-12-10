@@ -219,6 +219,27 @@ object OstoraClient {
     }
 
     /**
+     * ClearKey material arrives base64 (standard or url-safe, padded or not)
+     * and the player is fed hex, the same shape the bot produced. Anything
+     * that will not decode is passed through untouched rather than dropped.
+     */
+    private fun toHex(token: String): String? {
+        val t = token.trim()
+        if (t.isEmpty()) return null
+        if (t.length % 2 == 0 && t.length >= 32 && t.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }) {
+            return t.lowercase()
+        }
+        return try {
+            val clean = t.replace('-', '+').replace('_', '/')
+            val padded = clean + "=".repeat((4 - clean.length % 4) % 4)
+            val bytes = Base64.decode(padded, Base64.DEFAULT)
+            if (bytes.isEmpty()) t else bytes.joinToString("") { String.format("%02x", it) }
+        } catch (e: Exception) {
+            t
+        }
+    }
+
+    /**
      * source looks like "413<F>https://host/x.m3u8?token=..." and, for DASH,
      * ".../manifest.mpd###<kid>:<key>". The prefix is dropped, the DRM pair is
      * passed through exactly as the source wrote it.
@@ -237,8 +258,12 @@ object OstoraClient {
             raw = raw.substring(0, hash)
             val parts = tail.split(":")
             if (parts.size >= 2) {
-                kid = parts[0].trim().ifBlank { null }
-                key = parts[1].trim().ifBlank { null }
+                // The source writes the pair as <kid>:<key> and in base64. The
+                // bot converted both to hex before handing them to the player,
+                // and that is the form that decrypted on the device, so the
+                // same conversion happens here.
+                kid = toHex(parts[0])
+                key = toHex(parts[1])
             }
         }
         if (raw.isBlank()) return null
