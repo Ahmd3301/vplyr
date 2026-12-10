@@ -98,6 +98,7 @@ internal class StreamDownloads(
     }
 
     init {
+        OfflineCache.cache = cache
         manager.addListener(listener)
     }
 

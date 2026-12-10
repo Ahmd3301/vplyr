@@ -155,8 +155,24 @@ class SmartCacheDataSource(
 ) : androidx.media3.datasource.DataSource {
     private var current: androidx.media3.datasource.DataSource? = null
 
+    /** Cache-only reader over the download cache: no upstream, so it can never touch the network. */
+    private val offlineSource: androidx.media3.datasource.DataSource? by lazy {
+        com.vplyr.download.OfflineCache.cache?.let { c ->
+            androidx.media3.datasource.cache.CacheDataSource.Factory()
+                .setCache(c)
+                .setUpstreamDataSourceFactory(null)
+                .setFlags(0)
+                .createDataSource()
+        }
+    }
+
     override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
-        val pick = if (LiveStreamsStore.isLiveUri(dataSpec.uri.toString())) directSource else cacheSource
+        val offline = com.vplyr.download.OfflineCache.active
+        val pick = when {
+            offline && offlineSource != null -> offlineSource!!
+            LiveStreamsStore.isLiveUri(dataSpec.uri.toString()) -> directSource
+            else -> cacheSource
+        }
         current = pick
         return pick.open(dataSpec)
     }

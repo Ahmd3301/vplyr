@@ -283,6 +283,12 @@ class DownloadEngine private constructor(context: Context) {
         runCatching { stream?.discardPrepared(taskId) }
     }
 
+    /** Makes sure Media3's cache is open so the player can read finished downloads offline. */
+    fun prepareOffline(): Boolean {
+        runCatching { stream() }
+        return OfflineCache.cache != null
+    }
+
     /** Queues an already built task with no track choice (a direct file). */
     fun enqueueTask(task: DownloadTask) {
         rememberHeaders(task)

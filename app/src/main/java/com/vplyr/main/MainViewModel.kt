@@ -280,6 +280,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun playDownload(task: DownloadTask) {
         val s = _ui.value
+        val offlineStream = task.kind != com.vplyr.download.DownloadKind.PROGRESSIVE &&
+            task.status == com.vplyr.download.DownloadStatus.COMPLETED
+        if (offlineStream) {
+            // Open Media3's cache off the main thread, then play from it.
+            viewModelScope.launch {
+                val ready = withContext(kotlinx.coroutines.Dispatchers.IO) { engine.prepareOffline() }
+                startDownloadPlayback(task, offline = ready)
+            }
+            return
+        }
+        startDownloadPlayback(task, offline = false)
+    }
+
+    private fun startDownloadPlayback(task: DownloadTask, offline: Boolean) {
         val src = if (task.kind == com.vplyr.download.DownloadKind.PROGRESSIVE && !task.filePath.isNullOrBlank()) {
             "file://" + task.filePath
         } else {
@@ -291,6 +305,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             userAgent = task.userAgent.ifBlank { null },
             referer = task.referer.ifBlank { null },
             headers = buildHeaders(task.origin, task.extraHeaders),
+            drmKey = task.drmKey.ifBlank { null },
+            drmKid = task.drmKid.ifBlank { null },
+            offlineKind = if (!offline) null else if (task.kind == com.vplyr.download.DownloadKind.DASH) "dash" else "hls",
         )
         player?.loadPlaylist(listOf(item))
         currentUrl = src

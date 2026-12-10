@@ -18,6 +18,8 @@ data class PlaylistItem(
     val server: String? = null,
     val series: SeriesRef? = null,
     val live: Boolean = false,
+    /** "dash" or "hls" when this is a finished download played from the device cache. */
+    val offlineKind: String? = null,
 )
 
 data class SeriesRef(

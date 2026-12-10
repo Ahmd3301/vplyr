@@ -309,6 +309,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun loadPlaylist(items: List<PlaylistItem>) {
+        com.vplyr.download.OfflineCache.active = items.any { it.offlineKind != null }
         RequestHeadersStore.clear()
         items.forEach { RequestHeadersStore.put(it) }
         resetSeriesState()
@@ -414,12 +415,18 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             item.userAgent?.takeIf { it.isNotBlank() }?.let { put("User-Agent", it) }
             item.referer?.takeIf { it.isNotBlank() }?.let { put("Referer", it) }
         }
-        val probedType = StreamType.mimeTypeFor(media.uri, probeHeaders)
+        val offline = item.offlineKind != null
+        val probedType = when (item.offlineKind) {
+            "dash" -> MimeTypes.APPLICATION_MPD
+            "hls" -> MimeTypes.APPLICATION_M3U8
+            else -> StreamType.mimeTypeFor(media.uri, probeHeaders)
+        }
         probedType?.let { builder.setMimeType(it) }
-        if (probedType == MimeTypes.APPLICATION_M3U8) markIfLiveHls(media.uri, probeHeaders)
+        if (!offline && probedType == MimeTypes.APPLICATION_M3U8) markIfLiveHls(media.uri, probeHeaders)
 
         if (media.clearKey != null) {
-            val licenseUri = maybeAugmentClearKeyWithManifestKids(media.uri, media.clearKey.licenseUri, item)
+            val licenseUri = if (offline) media.clearKey.licenseUri
+            else maybeAugmentClearKeyWithManifestKids(media.uri, media.clearKey.licenseUri, item)
             builder.setDrmConfiguration(
                 MediaItem.DrmConfiguration.Builder(C.CLEARKEY_UUID)
                     .setLicenseUri(licenseUri)
