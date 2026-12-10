@@ -207,6 +207,12 @@ jobs:
             adb exec-out screencap -p > shot-menu-close-3.png
             sleep 5
             adb exec-out screencap -p > shot-menu-closed2.png
+            # settings screen, so the Ostora card is seen rendered and not only compiled
+            adb shell input tap 1004 218
+            sleep 4
+            adb shell input tap 860 364
+            sleep 2
+            adb exec-out screencap -p > shot-settings.png
             adb shell settings put global animator_duration_scale 0
             ls -l shot-*.png
 
