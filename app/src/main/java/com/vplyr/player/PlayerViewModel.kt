@@ -188,7 +188,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 DrmSessionManager.DRM_UNSUPPORTED
             }
         }
-    val player: ExoPlayer = ExoPlayer.Builder(application)
+    /**
+     * Decoder fallback has to be asked for: Media3 gives up on the first
+     * CodecException otherwise. A hardware decoder refusing one profile (1080p
+     * High 4.2 on a 720p-class chip, or HE-AAC in an ADTS/TS stream) then ends
+     * playback with a bare decoding error instead of trying the next decoder.
+     */
+    private val renderersFactory = androidx.media3.exoplayer.DefaultRenderersFactory(application)
+        .setEnableDecoderFallback(true)
+
+    val player: ExoPlayer = ExoPlayer.Builder(application, renderersFactory)
         .setTrackSelector(trackSelector)
         .setMediaSourceFactory(mediaSourceFactory)
         .setLoadControl(
