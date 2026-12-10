@@ -135,6 +135,9 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_6
+          # runners have been timing out at the default 600s before the device
+          # appears; the boot is the only thing that has failed so far
+          emulator-boot-timeout: 1200
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: |
