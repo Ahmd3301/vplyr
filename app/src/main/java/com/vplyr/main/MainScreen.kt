@@ -54,6 +54,10 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -120,6 +124,31 @@ import androidx.compose.runtime.key
  * The main screen: the reference design rebuilt in Compose against the app's
  * own player. Two screens total - this one and the untouched player.
  */
+/**
+ * The design's surface recipe, shared by every floating panel: the 0 8 24 drop
+ * shadow, the translucent fill, the 1dp hairline border, and the inset 1dp top
+ * rim that gives the glass its lit edge. Compose has no single equivalent of
+ * `box-shadow: 0 8px 24px X, inset 0 1px 0 Y`, so the drop shadow comes from
+ * [shadow] and the rim is drawn on top of the clipped content.
+ */
+private fun Modifier.surfPanel(
+    shape: Shape,
+    fill: Color,
+    border: Color,
+    shadow: Color,
+    rim: Color,
+    elevation: Dp = 24.dp,
+): Modifier = this
+    .shadow(elevation = elevation, shape = shape, clip = false, ambientColor = shadow, spotColor = shadow)
+    .clip(shape)
+    .background(fill)
+    .border(1.dp, border, shape)
+    .drawWithContent {
+        drawContent()
+        val h = 1.dp.toPx()
+        drawLine(rim, Offset(0f, h / 2f), Offset(size.width, h / 2f), strokeWidth = h)
+    }
+
 @Composable
 fun MainScreen(vm: MainViewModel) {
     val state by vm.ui.collectAsState()
@@ -147,18 +176,18 @@ private fun MainContent(vm: MainViewModel, s: MainUiState) {
     }
 
     Box(Modifier.fillMaxSize().background(t.bg)) {
-        Box(Modifier.fillMaxSize().padding(top = headerHeight)) {
+        Box(Modifier.fillMaxSize()) {
             if (s.settingsOpen) {
-                SettingsPage(vm, s)
+                SettingsPage(vm, s, topPad = headerHeight + Dimens.gap)
             } else {
                 HorizontalPager(
                     state = pagerState,
                     modifier = Modifier.fillMaxSize(),
                 ) { page ->
                     when (page) {
-                        0 -> StreamPage(vm, s)
-                        1 -> HistoryPage(vm, s)
-                        else -> DownloadPage(vm, s)
+                        0 -> StreamPage(vm, s, topPad = headerHeight + Dimens.gap)
+                        1 -> HistoryPage(vm, s, topPad = headerHeight + Dimens.gap)
+                        else -> DownloadPage(vm, s, topPad = headerHeight + Dimens.gap)
                     }
                 }
             }
@@ -198,12 +227,19 @@ private fun Header(
 ) {
     val t = LocalTokens.current
     val density = LocalDensity.current
+    var measured by remember { mutableStateOf(0.dp) }
     Box(Modifier.fillMaxWidth()) {
         // Scrim: the design's four-stop vertical fade under the floating header.
+        // Its height is the measured header bottom plus one gap, inset by the
+        // same gap on each side, exactly like .hdr::before.
         Box(
             Modifier
                 .fillMaxWidth()
-                .height(if (s.settingsOpen) 78.dp else 120.dp)
+                .padding(horizontal = Dimens.gap)
+                .height(
+                    if (measured > 0.dp) measured + Dimens.gap
+                    else if (s.settingsOpen) 78.dp else 120.dp,
+                )
                 .background(
                     Brush.verticalGradient(
                         0f to t.scrim.copy(alpha = 0.95f),
@@ -217,7 +253,9 @@ private fun Header(
             Modifier
                 .fillMaxWidth()
                 .onGloballyPositioned { coords ->
-                    onHeight(with(density) { coords.size.height.toDp() })
+                    val h = with(density) { coords.size.height.toDp() }
+                    measured = h
+                    onHeight(h)
                 }
                 .statusBarsPadding()
                 .padding(horizontal = Dimens.gap)
@@ -271,9 +309,7 @@ private fun BrandPill(vm: MainViewModel, s: MainUiState) {
     Row(
         Modifier
             .height(Dimens.pillHeight)
-            .clip(RoundedCornerShape(12.dp))
-            .background(t.card)
-            .border(1.dp, t.bd, RoundedCornerShape(12.dp))
+            .surfPanel(RoundedCornerShape(20.dp), t.surf, t.bd, t.sh, t.rim)
             .padding(3.dp)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -288,9 +324,12 @@ private fun BrandPill(vm: MainViewModel, s: MainUiState) {
             Modifier
                 .height(34.dp)
                 .widthIn(min = 34.dp)
-                .clip(RoundedCornerShape(8.dp))
+                .clip(if (back) CircleShape else RoundedCornerShape(16.dp))
                 .background(t.pill)
-                .padding(horizontal = if (back) 0.dp else 12.dp),
+                .padding(
+                    start = if (back) 0.dp else 12.dp,
+                    end = if (back) 0.dp else 14.dp,
+                ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
@@ -318,10 +357,9 @@ private fun ActionsPill(vm: MainViewModel, s: MainUiState) {
     val t = LocalTokens.current
     Row(
         Modifier
+            .width(74.dp)
             .height(Dimens.pillHeight)
-            .clip(RoundedCornerShape(12.dp))
-            .background(t.card)
-            .border(1.dp, t.bd, RoundedCornerShape(12.dp))
+            .surfPanel(RoundedCornerShape(20.dp), t.surf, t.bd, t.sh, t.rim)
             .padding(3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -343,16 +381,16 @@ private fun SearchBar(vm: MainViewModel, s: MainUiState, morph: Float) {
                 alpha = morph
                 scaleX = 0.72f + 0.28f * morph
                 scaleY = 0.88f + 0.12f * morph
-                transformOrigin = TransformOrigin(1f, 0.5f)
+                transformOrigin = TransformOrigin(1f - 54.dp.toPx() / size.width.coerceAtLeast(1f), 0.5f)
             }
-            .clip(RoundedCornerShape(12.dp))
-            .background(t.card)
-            .border(1.dp, t.bd, RoundedCornerShape(12.dp))
-            .padding(horizontal = 12.dp),
+            .surfPanel(RoundedCornerShape(20.dp), t.surf, t.bd, t.sh, t.rim)
+            .padding(3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Rounded.Search, null, tint = t.sub, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(8.dp))
+        Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+            Icon(Icons.Rounded.Search, null, tint = t.sub, modifier = Modifier.size(18.dp))
+        }
+        Spacer(Modifier.width(4.dp))
         BasicTextField(
             value = s.searchQuery,
             onValueChange = { vm.setSearchQuery(it) },
@@ -409,9 +447,7 @@ private fun TabBar(vm: MainViewModel, s: MainUiState, pagerState: PagerState) {
         Modifier
             .fillMaxWidth()
             .height(Dimens.tabBarHeight)
-            .clip(RoundedCornerShape(12.dp))
-            .background(t.card)
-            .border(1.dp, t.bd, RoundedCornerShape(12.dp)),
+            .surfPanel(RoundedCornerShape(17.dp), t.surf, t.bd, t.sh, t.rim),
     ) {
         // Sliding indicator. The pager position is read inside the draw phase
         // only, so a swipe moves the pill without recomposing the screen on
@@ -445,7 +481,7 @@ private fun TabBar(vm: MainViewModel, s: MainUiState, pagerState: PagerState) {
                         transformOrigin = TransformOrigin(0f, 0.5f)
                     }
                     .clip(RoundedCornerShape(14.dp))
-                    .background(t.p1),
+                    .background(t.pill),
             )
         }
         Row(
@@ -472,7 +508,7 @@ private fun TabBar(vm: MainViewModel, s: MainUiState, pagerState: PagerState) {
                 ) {
                     Text(
                         text = label,
-                        color = if (active) t.bg else t.tab,
+                        color = if (active) t.p1 else t.tab,
                         fontSize = 12.5.sp,
                         fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                     )
@@ -508,7 +544,7 @@ private fun MessagePill(message: String, onDone: () -> Unit) {
 }
 
 @Composable
-private fun StreamPage(vm: MainViewModel, s: MainUiState) {
+private fun StreamPage(vm: MainViewModel, s: MainUiState, topPad: Dp = Dimens.gap) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -520,7 +556,7 @@ private fun StreamPage(vm: MainViewModel, s: MainUiState) {
             .verticalScroll(rememberScrollState())
             .navigationBarsPadding()
             .padding(horizontal = Dimens.gap)
-            .padding(top = Dimens.gap, bottom = 18.dp),
+            .padding(top = topPad, bottom = 18.dp),
     ) {
         SetCard {
             SetTitle("Stream")
@@ -594,7 +630,6 @@ private fun StreamPage(vm: MainViewModel, s: MainUiState) {
                     DrmPill(
                         label = kind.label,
                         active = s.drm == kind,
-                        modifier = Modifier.weight(1f),
                         onClick = { vm.setDrm(kind) },
                     )
                 }
@@ -659,7 +694,7 @@ private fun StreamPage(vm: MainViewModel, s: MainUiState) {
 }
 
 @Composable
-private fun HistoryPage(vm: MainViewModel, s: MainUiState) {
+private fun HistoryPage(vm: MainViewModel, s: MainUiState, topPad: Dp = Dimens.gap) {
     val entries = vm.history.entries.collectAsState().value
     val query = s.searchQuery.trim()
     val shown = if (query.isEmpty()) {
@@ -673,7 +708,7 @@ private fun HistoryPage(vm: MainViewModel, s: MainUiState) {
             .verticalScroll(rememberScrollState())
             .navigationBarsPadding()
             .padding(horizontal = Dimens.gap)
-            .padding(top = Dimens.gap, bottom = 18.dp),
+            .padding(top = topPad, bottom = 18.dp),
     ) {
         SetCard {
             SetTitle("Continue Watching")
@@ -739,7 +774,7 @@ private fun HistoryRow(vm: MainViewModel, entry: HistoryEntry) {
 }
 
 @Composable
-private fun DownloadPage(vm: MainViewModel, s: MainUiState) {
+private fun DownloadPage(vm: MainViewModel, s: MainUiState, topPad: Dp = Dimens.gap) {
     val tasks = vm.engine.tasks.collectAsState().value
     val query = s.searchQuery.trim()
     fun match(task: DownloadTask) =
@@ -756,7 +791,7 @@ private fun DownloadPage(vm: MainViewModel, s: MainUiState) {
             .verticalScroll(rememberScrollState())
             .navigationBarsPadding()
             .padding(horizontal = Dimens.gap)
-            .padding(top = Dimens.gap, bottom = 18.dp),
+            .padding(top = topPad, bottom = 18.dp),
     ) {
         if (tasks.isEmpty()) {
             SetCard {
@@ -891,7 +926,7 @@ private fun GroupHead(title: String, badge: String, open: Boolean, onToggle: () 
 }
 
 @Composable
-private fun SettingsPage(vm: MainViewModel, s: MainUiState) {
+private fun SettingsPage(vm: MainViewModel, s: MainUiState, topPad: Dp = Dimens.gap) {
     val t = LocalTokens.current
     Column(
         Modifier
@@ -899,7 +934,7 @@ private fun SettingsPage(vm: MainViewModel, s: MainUiState) {
             .verticalScroll(rememberScrollState())
             .navigationBarsPadding()
             .padding(horizontal = Dimens.gap)
-            .padding(top = Dimens.gap, bottom = 18.dp),
+            .padding(top = topPad, bottom = 18.dp),
     ) {
         SetCard {
             SetTitle("Player Defaults")
@@ -994,9 +1029,7 @@ private fun SetCard(content: @Composable () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(Dimens.cardRadius))
-            .background(t.card)
-            .border(1.dp, t.bd, RoundedCornerShape(Dimens.cardRadius)),
+            .surfPanel(RoundedCornerShape(Dimens.cardRadius), t.surf, t.bd, t.sh, t.rim),
     ) {
         content()
     }
@@ -1031,7 +1064,9 @@ private fun FieldRow(
             .padding(horizontal = 14.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, null, tint = t.sub, modifier = Modifier.size(20.dp))
+        Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) {
+            Icon(icon, null, tint = t.sub, modifier = Modifier.size(20.dp))
+        }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(label, color = t.sub, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1086,9 +1121,14 @@ private fun GlassButton(
     Row(
         modifier = modifier
             .graphicsLayer { scaleX = scale; scaleY = scale }
-            .clip(RoundedCornerShape(Dimens.buttonRadius))
-            .background(background ?: t.surf)
-            .border(1.dp, borderColor ?: t.bd, RoundedCornerShape(Dimens.buttonRadius))
+            .surfPanel(
+                shape = RoundedCornerShape(Dimens.buttonRadius),
+                fill = background ?: t.surf,
+                border = borderColor ?: t.bd,
+                shadow = t.sh,
+                rim = t.rim,
+                elevation = 14.dp,
+            )
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1106,14 +1146,15 @@ private fun DrmPill(label: String, active: Boolean, modifier: Modifier = Modifie
             .clip(RoundedCornerShape(10.dp))
             .background(if (active) t.pill else t.hv)
             .border(1.dp, if (active) t.p1.copy(alpha = 0.32f) else Color.Transparent, RoundedCornerShape(10.dp))
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick),
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
+            .padding(horizontal = 11.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             label,
             color = if (active) t.p1 else t.tab,
             fontSize = 12.sp,
-            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
         )
     }
