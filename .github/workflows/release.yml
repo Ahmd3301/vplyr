@@ -195,7 +195,11 @@ jobs:
             adb exec-out screencap -p > shot-menu-open-2.png
             adb exec-out screencap -p > shot-menu-open-3.png
             adb exec-out screencap -p > shot-menu-open-4.png
-            sleep 5
+            sleep 4
+            # a settled frame: if the panel is going to appear at all it is here
+            adb exec-out screencap -p > shot-menu-open-settled.png
+            adb logcat -d -v time > logcat-menu.txt || true
+            sleep 1
             adb exec-out screencap -p > shot-menu-open.png
             adb shell input tap 540 1500
             adb exec-out screencap -p > shot-menu-close-1.png
@@ -209,5 +213,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: vplyr-home-shot
-          path: shot-*.png
+          path: |
+            shot-*.png
+            logcat-menu.txt
           if-no-files-found: error
