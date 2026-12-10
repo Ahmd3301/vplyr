@@ -11,6 +11,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -1355,7 +1356,10 @@ private fun MenuOverlay(vm: MainViewModel, s: MainUiState, topOffset: Dp, anim: 
             Modifier
                 .align(Alignment.TopEnd)
                 .padding(top = topOffset, end = Dimens.gap)
-                .width(180.dp)
+                // the design's menu is content-sized: 146dp wide in the 412
+                // viewport, its right edge flush with the actions pill
+                .width(IntrinsicSize.Max)
+                .widthIn(min = 146.dp)
                 .onGloballyPositioned { size = it.size }
                 .graphicsLayer {
                     alpha = anim
