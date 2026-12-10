@@ -170,7 +170,9 @@ private val SymbolFont = FontFamily(Font(R.font.material_symbols_rounded))
 @Composable
 private fun SymbolIcon(glyph: String, size: Dp, tint: Color) {
     val sp = with(LocalDensity.current) { size.toSp() }
-    Box(Modifier.size(size), contentAlignment = Alignment.Center) {
+    // The Symbols ink rides below the centre of its line box by about 11.5% of
+    // the em; measured at +2.1dp on an 18dp glyph, so lift by that much.
+    Box(Modifier.size(size).offset(y = size * -0.115f), contentAlignment = Alignment.Center) {
         Text(
             text = glyph,
             color = tint,
@@ -409,6 +411,7 @@ private fun BrandPill(vm: MainViewModel, s: MainUiState) {
                     color = t.p1,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.Bold,
+                    modifier = Modifier.offset(y = (-1.1).dp),
                     style = TextStyle(
                         platformStyle = PlatformTextStyle(includeFontPadding = false),
                         lineHeightStyle = LineHeightStyle(
