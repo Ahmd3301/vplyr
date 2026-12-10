@@ -179,13 +179,25 @@ jobs:
             adb shell input tap 920 218
             sleep 3
             adb exec-out screencap -p > shot-search.png
-            # menu state: relaunch clean, then tap the overflow button
+            # menu state: slow the animator clock so the open and the close can
+            # be caught mid-flight, then tap the overflow button to open and the
+            # backdrop to close
+            adb shell settings put global animator_duration_scale 10
             adb shell am force-stop com.vplyr
             adb shell am start -W -n com.vplyr/.MainActivity
-            sleep 5
+            sleep 6
+            adb exec-out screencap -p > shot-menu-closed.png
             adb shell input tap 1004 218
-            sleep 2
-            adb exec-out screencap -p > shot-menu.png
+            sleep 1
+            adb exec-out screencap -p > shot-menu-open-mid.png
+            sleep 4
+            adb exec-out screencap -p > shot-menu-open.png
+            adb shell input tap 540 1500
+            sleep 1
+            adb exec-out screencap -p > shot-menu-close-mid.png
+            sleep 4
+            adb exec-out screencap -p > shot-menu-closed2.png
+            adb shell settings put global animator_duration_scale 0
             ls -l shot-*.png
 
       - uses: actions/upload-artifact@v4
