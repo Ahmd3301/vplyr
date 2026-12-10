@@ -25,15 +25,6 @@ jobs:
           key: gradle-${{ hashFiles('**/*.gradle.kts', '**/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: gradle-
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Cache Android SDK
-        uses: actions/cache@v4
-        with:
-          path: ~/android-sdk
-          key: sdk-${{ runner.os }}-35
-
       # The keystore never lives in the repository. It arrives as a base64
       # secret, is decoded into the runner's temp dir, and the passwords go to
       # files so Gradle reads them without them ever appearing on a command
@@ -62,7 +53,7 @@ jobs:
           VPLYR_KEYSTORE_PROPS: ${{ runner.temp }}/signing/keystore.properties
         run: |
           set -euo pipefail
-          echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
           ./gradlew --no-daemon --stacktrace assembleRelease
 
       - name: Verify signature
