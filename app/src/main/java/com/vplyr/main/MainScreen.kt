@@ -445,7 +445,7 @@ private fun TabBar(vm: MainViewModel, s: MainUiState, pagerState: PagerState) {
                         transformOrigin = TransformOrigin(0f, 0.5f)
                     }
                     .clip(RoundedCornerShape(14.dp))
-                    .background(t.pill),
+                    .background(t.p1),
             )
         }
         Row(
@@ -472,7 +472,7 @@ private fun TabBar(vm: MainViewModel, s: MainUiState, pagerState: PagerState) {
                 ) {
                     Text(
                         text = label,
-                        color = if (active) t.p1 else t.tab,
+                        color = if (active) t.bg else t.tab,
                         fontSize = 12.5.sp,
                         fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                     )
