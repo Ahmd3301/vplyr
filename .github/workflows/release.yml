@@ -188,14 +188,17 @@ jobs:
             sleep 6
             adb exec-out screencap -p > shot-menu-closed.png
             adb shell input tap 1004 218
-            sleep 1
-            adb exec-out screencap -p > shot-menu-open-mid.png
-            sleep 4
+            adb exec-out screencap -p > shot-menu-open-1.png
+            adb exec-out screencap -p > shot-menu-open-2.png
+            adb exec-out screencap -p > shot-menu-open-3.png
+            adb exec-out screencap -p > shot-menu-open-4.png
+            sleep 5
             adb exec-out screencap -p > shot-menu-open.png
             adb shell input tap 540 1500
-            sleep 1
-            adb exec-out screencap -p > shot-menu-close-mid.png
-            sleep 4
+            adb exec-out screencap -p > shot-menu-close-1.png
+            adb exec-out screencap -p > shot-menu-close-2.png
+            adb exec-out screencap -p > shot-menu-close-3.png
+            sleep 5
             adb exec-out screencap -p > shot-menu-closed2.png
             adb shell settings put global animator_duration_scale 0
             ls -l shot-*.png
