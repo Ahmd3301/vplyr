@@ -496,7 +496,7 @@ class DownloadEngine private constructor(context: Context) {
             val updated = task.copy(
                 status = status,
                 downloadedBytes = d.bytesDownloaded,
-                totalBytes = if (d.contentLength > 0) d.contentLength else task.totalBytes,
+                totalBytes = totalFor(d, task.totalBytes),
                 error = when {
                     status == DownloadStatus.FAILED ->
                         lastError[task.id] ?: ("Download failed (Media3 reason " + d.failureReason + ")")
@@ -590,6 +590,7 @@ class DownloadEngine private constructor(context: Context) {
         lastSample[id] = longArrayOf(d.bytesDownloaded, now)
         if (d.state == androidx.media3.exoplayer.offline.Download.STATE_DOWNLOADING) {
             scheduleStuckCheck(id)
+            ensureProgressPoll()
         }
 
         var changed = false
@@ -610,13 +611,13 @@ class DownloadEngine private constructor(context: Context) {
                 status == DownloadStatus.FAILED ->
                     lastError[id] ?: ("Media3 stopped the download (failure reason " + d.failureReason + ")")
                 waiting -> "Waiting for a network connection"
-                else -> null
+                else -> if (d.bytesDownloaded == 0L) task.error else null
             }
             val updated = task.copy(
                 status = status,
                 media3State = stateName(d.state),
                 downloadedBytes = d.bytesDownloaded,
-                totalBytes = if (d.contentLength > 0) d.contentLength else task.totalBytes,
+                totalBytes = totalFor(d, task.totalBytes),
                 speedBps = if (status == DownloadStatus.RUNNING) speed else 0L,
                 error = reason,
                 startedAt = if (task.startedAt == 0L) now else task.startedAt,
@@ -627,12 +628,43 @@ class DownloadEngine private constructor(context: Context) {
         }
         if (changed) {
             _tasks.value = next
-            persist(force = true)
+            persist(force = false)
         }
         if (_tasks.value.none { it.isActive }) {
             maybeStopService()
         } else if (_tasks.value.any { it.status == DownloadStatus.QUEUED }) {
             pump()
+        }
+    }
+
+
+    /**
+     * Media3 reports byte counts only when asked: its listener fires on state
+     * changes, not on progress. HLS and DASH also have no content length, so
+     * the total is estimated from Media3's own percentage.
+     */
+    private fun totalFor(d: androidx.media3.exoplayer.offline.Download, fallback: Long): Long {
+        if (d.contentLength > 0) return d.contentLength
+        val pct = d.percentDownloaded
+        if (pct > 0f && d.bytesDownloaded > 0L) return (d.bytesDownloaded * 100.0 / pct).toLong()
+        return fallback
+    }
+
+    private var pollJob: Job? = null
+
+    /** One-second poll of Media3's live byte counts while any stream download runs. */
+    private fun ensureProgressPoll() {
+        if (pollJob?.isActive == true) return
+        pollJob = scope.launch {
+            while (true) {
+                delay(1000)
+                val live = runCatching { stream().allDownloads() }.getOrNull().orEmpty()
+                val running = live.filter {
+                    it.state == androidx.media3.exoplayer.offline.Download.STATE_DOWNLOADING
+                }
+                if (running.isEmpty()) break
+                running.forEach { runCatching { applyMedia3(it, null) } }
+            }
         }
     }
 
