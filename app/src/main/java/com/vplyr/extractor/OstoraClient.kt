@@ -49,7 +49,7 @@ object OstoraClient {
         .readTimeout(25, TimeUnit.SECONDS)
         .build()
 
-    private class CategoryAnswer {
+    private sealed class CategoryAnswer {
         class Found(val root: JSONObject) : CategoryAnswer()
         object NotFound : CategoryAnswer()
         class Error(val reason: String) : CategoryAnswer()
@@ -152,7 +152,8 @@ object OstoraClient {
                 val items = data.optJSONArray("items") ?: break
                 for (i in 0 until items.length()) {
                     val row = items.optJSONObject(i) ?: continue
-                    val rowId = row.optString("id").ifBlank { continue }
+                    val rowId = row.optString("id")
+                    if (rowId.isBlank()) continue
                     index[rowId] = row
                 }
                 index[id]?.let { return categoryId to it }

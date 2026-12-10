@@ -49,6 +49,14 @@ internal object StreamType {
         fromExtension(uri)?.let { return it.ifEmpty { null } }
         cache[uri]?.let { return it.ifEmpty { null } }
         val sniffed = withContext(Dispatchers.IO) { sniff(uri, headers) }
+        // An inconclusive probe is not cached: the next play asks again instead
+        // of being stuck with a wrong answer for the rest of the session.
+        if (sniffed == null) {
+            // Unknown extension (a playlist served as .css, say) and the probe
+            // told us nothing. Leaving the type unset lets Media3 read that
+            // extension as progressive and fail, so HLS is the fallback here.
+            return MimeTypes.APPLICATION_M3U8
+        }
         cache[uri] = sniffed
         return sniffed.ifEmpty { null }
     }
@@ -64,8 +72,14 @@ internal object StreamType {
         else -> "unknown (not probed)"
     }
 
-    private fun sniff(uri: String, headers: Map<String, String>): String {
-        val (type, body) = head(uri, headers) ?: return ""
+    private fun sniff(uri: String, headers: Map<String, String>): String? {
+        var (type, body) = head(uri, headers) ?: return null
+        if (type.isBlank() && body.isBlank()) {
+            // some CDNs refuse a ranged request on a playlist; ask once more plainly
+            val plain = head(uri, headers, ranged = false) ?: return null
+            type = plain.first
+            body = plain.second
+        }
         return when {
             type.contains("mpegurl") -> MimeTypes.APPLICATION_M3U8
             type.contains("dash+xml") -> MimeTypes.APPLICATION_MPD
@@ -111,7 +125,7 @@ internal object StreamType {
     }
 
     /** First bytes of a URI, with the player's own headers, or null on any failure. */
-    private fun head(uri: String, headers: Map<String, String>): Pair<String, String>? {
+    private fun head(uri: String, headers: Map<String, String>, ranged: Boolean = true): Pair<String, String>? {
         var connection: HttpURLConnection? = null
         return try {
             connection = (URL(uri).openConnection() as HttpURLConnection).apply {
@@ -119,7 +133,7 @@ internal object StreamType {
                 connectTimeout = 4000
                 readTimeout = 4000
                 requestMethod = "GET"
-                setRequestProperty("Range", "bytes=0-4095")
+                if (ranged) setRequestProperty("Range", "bytes=0-4095")
                 setRequestProperty("Accept", "*/*")
                 if (headers.keys.none { it.equals("User-Agent", true) }) {
                     setRequestProperty("User-Agent", PROBE_UA)
