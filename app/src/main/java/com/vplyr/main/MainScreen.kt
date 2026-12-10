@@ -474,9 +474,10 @@ private fun TabBar(vm: MainViewModel, s: MainUiState, pagerState: PagerState) {
     val density = LocalDensity.current
     val labels = listOf("Stream", "History", "Download")
     var bounds by remember { mutableStateOf(listOf<androidx.compose.ui.geometry.Rect>()) }
-    // The design insets the tabs 3px inside the 34px bar (.sub-inner padding)
-    // and the pill rides inside that inset, so it never touches the bar edge.
-    val hInset = 3.dp
+    // The design's bar is 34px with a 1px hairline and 3px padding, so the
+    // pill sits 4px in from every outer edge and is 26px tall. Measured from
+    // the reference DOM: bar 32..468 x 62..96, pill 36..172 x 66..92.
+    val pillInset = 4.dp
 
     Box(
         Modifier
@@ -509,9 +510,9 @@ private fun TabBar(vm: MainViewModel, s: MainUiState, pagerState: PagerState) {
                 Modifier
                     .width(with(density) { base.toDp() })
                     .fillMaxHeight()
-                    .padding(vertical = 3.dp)
+                    .padding(vertical = pillInset)
                     .graphicsLayer {
-                        translationX = leftState.value + with(density) { hInset.toPx() }
+                        translationX = leftState.value + with(density) { pillInset.toPx() }
                         scaleX = if (base > 0f) widthState.value / base else 1f
                         transformOrigin = TransformOrigin(0f, 0.5f)
                     }
@@ -520,7 +521,7 @@ private fun TabBar(vm: MainViewModel, s: MainUiState, pagerState: PagerState) {
             )
         }
         Row(
-            Modifier.fillMaxSize().padding(horizontal = hInset),
+            Modifier.fillMaxSize().padding(horizontal = pillInset),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             labels.forEachIndexed { index, label ->
