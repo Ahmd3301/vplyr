@@ -216,6 +216,10 @@ class DownloadEngine private constructor(context: Context) {
         onReady: (DownloadOptions) -> Unit,
         onError: (String) -> Unit,
     ) {
+        if (carriesDrmKey(task)) {
+            onError(DRM_REFUSAL)
+            return
+        }
         scope.launch {
             try {
                 val options = withContext(Dispatchers.Main.immediate) {
@@ -247,6 +251,12 @@ class DownloadEngine private constructor(context: Context) {
         onReady: () -> Unit = {},
         onError: (String) -> Unit = {},
     ) {
+        if (carriesDrmKey(task)) {
+            _tasks.value = (listOf(task.copy(status = DownloadStatus.FAILED, error = DRM_REFUSAL)) + _tasks.value)
+            persist(force = true)
+            onError(DRM_REFUSAL)
+            return
+        }
         rememberHeaders(task)
         _tasks.value = (listOf(task.copy(status = DownloadStatus.RUNNING)) + _tasks.value)
         persist(force = true)
@@ -323,7 +333,26 @@ class DownloadEngine private constructor(context: Context) {
         }
     }
 
+    /**
+     * Downloads of streams that need a DRM key supplied by the user are not
+     * offered: there is no authorised offline licence behind them. Every path
+     * that can start a transfer (queue, restored rows, the track sheet) goes
+     * through this check.
+     */
+    private fun carriesDrmKey(task: DownloadTask): Boolean =
+        task.drmKey.isNotBlank() || task.drmKid.isNotBlank()
+
+    private fun refuseDrm(task: DownloadTask) {
+        lastError[task.id] = DRM_REFUSAL
+        update(task.id) { it.copy(status = DownloadStatus.FAILED, error = DRM_REFUSAL, speedBps = 0L) }
+        persist(force = true)
+    }
+
     private fun start(task: DownloadTask) {
+        if (carriesDrmKey(task)) {
+            refuseDrm(task)
+            return
+        }
         if (task.kind == DownloadKind.PROGRESSIVE) {
             startProgressive(task)
         } else {
@@ -748,6 +777,8 @@ class DownloadEngine private constructor(context: Context) {
         private const val WATCHDOG_TICK_MS = 3_000L
         private const val STUCK_AFTER_MS = 25_000L
         private const val STUCK_CHECK_DELAY_MS = 30_000L
+        const val DRM_REFUSAL =
+            "Downloads of DRM-protected streams are not supported. This stream needs a key, so it can be played but not saved."
 
         @Volatile
         private var instance: DownloadEngine? = null
