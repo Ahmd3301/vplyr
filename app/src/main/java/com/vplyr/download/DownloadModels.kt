@@ -21,6 +21,8 @@ data class DownloadTask(
     val extraHeaders: String = "",
     val drmKey: String = "",
     val drmKid: String = "",
+    /** True when the stream needs a DRM key; the key itself is never persisted. */
+    val hasDrmKey: Boolean = false,
     val status: DownloadStatus = DownloadStatus.QUEUED,
     val downloadedBytes: Long = 0L,
     val totalBytes: Long = -1L,

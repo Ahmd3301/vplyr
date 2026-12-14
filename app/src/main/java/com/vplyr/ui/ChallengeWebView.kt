@@ -2,8 +2,10 @@ package com.vplyr.ui
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.content.pm.ApplicationInfo
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
@@ -28,53 +30,173 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.vplyr.R
+import com.vplyr.extractor.CfSessionStore
 import com.vplyr.extractor.CloudflareGate
 import com.vplyr.theme.PlyrColors
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import java.net.URL
 import kotlin.coroutines.resume
+
+/**
+ * Main-frame navigation policy for the challenge/hidden WebViews.
+ *
+ * The manual challenge page is pinned to the challenge host (its subdomains
+ * and sibling subdomains of the same registrable domain, for canonical-host
+ * redirects) plus Cloudflare's own domains, which the interstitial needs.
+ * The hidden runner must load arbitrary embed hosts by design, so it gets
+ * the scheme allowlist only. file:/content:/intent:/data:/javascript:
+ * navigations are always refused; about:blank stays allowed (initial page).
+ * Subframe loads (Turnstile iframe, player embeds) are not gated here.
+ */
+internal object WebViewNavPolicy {
+    fun isSchemeAllowed(targetUrl: String?): Boolean {
+        if (targetUrl.isNullOrBlank()) return false
+        if (targetUrl == "about:blank") return true
+        return try {
+            URL(targetUrl).protocol == "https"
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    fun isAllowedForChallenge(targetUrl: String?, challengeHost: String?): Boolean {
+        if (!isSchemeAllowed(targetUrl)) return false
+        if (targetUrl == "about:blank") return true
+        val host = try {
+            URL(targetUrl).host?.lowercase()
+        } catch (e: Exception) {
+            null
+        } ?: return false
+        if (host == "cloudflare.com" || host.endsWith(".cloudflare.com")) return true
+        val pinned = challengeHost?.lowercase()?.takeIf { it.isNotBlank() } ?: return true
+        return host == pinned || host.endsWith(".$pinned") ||
+            registrableDomain(host) == registrableDomain(pinned)
+    }
+
+    /** Last two labels; good enough for the sites' canonical-host redirects. */
+    private fun registrableDomain(host: String): String {
+        val labels = host.split('.').filter { it.isNotEmpty() }
+        return if (labels.size <= 2) host else labels.takeLast(2).joinToString(".")
+    }
+
+    fun hostOf(url: String?): String? = try {
+        url?.let { URL(it).host?.lowercase() }
+    } catch (e: Exception) {
+        null
+    }
+}
+
+@Volatile
+private var webViewDebuggable: Boolean? = null
+
+/**
+ * Debug-build-only logging (debuggable flag = runtime equivalent of
+ * BuildConfig.DEBUG; this module does not generate BuildConfig). Callers
+ * must never pass cookie, token, query-string or body values.
+ */
+private fun debugLog(view: WebView?, tag: String, message: String) {
+    val enabled = webViewDebuggable ?: try {
+        val ctx = view?.context ?: return
+        ((ctx.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0)
+            .also { webViewDebuggable = it }
+    } catch (e: Exception) {
+        false
+    }
+    if (enabled) {
+        try {
+            android.util.Log.d(tag, message)
+        } catch (e: Exception) {
+        }
+    }
+}
 
 /** Runs page decoder scripts in a 1px hidden WebView (the in-app `vm sandbox`). */
 class HiddenJsRunner {
     private var webView: WebView? = null
 
-    /** Generation counter: tells stale onPageFinished callbacks apart on the shared WebView. */
-    private val watchGen = java.util.concurrent.atomic.AtomicInteger(0)
+    /**
+     * Serialises every operation on the single shared 1px WebView: two
+     * concurrent extractions must never navigate over each other. Public
+     * entry points take the lock; internal helpers assume it is held (the
+     * Mutex is not reentrant, so fetchJsonViaBrowser calls loadPageLocked).
+     */
+    private val opMutex = Mutex()
+
+    /**
+     * Generation counter, bumped at the start of every operation: tells
+     * stale callbacks apart on the shared WebView (e.g. a posted load or
+     * evaluate from an operation that timed out and released the lock).
+     */
+    private val opGen = java.util.concurrent.atomic.AtomicInteger(0)
 
     fun attach(view: WebView) {
         webView = view
     }
 
     /** Loads a full page in the hidden browser and returns its HTML. */
-    suspend fun loadPage(url: String, timeoutMs: Long = 60000): String? {
+    suspend fun loadPage(url: String, timeoutMs: Long = 60000): String? =
+        opMutex.withLock { loadPageLocked(url, timeoutMs) }
+
+    private suspend fun loadPageLocked(url: String, timeoutMs: Long): String? {
         val view = webView ?: return null
+        val gen = opGen.incrementAndGet()
         return try {
             kotlinx.coroutines.withTimeout(timeoutMs) {
-                view.post { safelyLoad(view, url) }
-                // Wait for the MAIN document (not subframes): poll readyState
-                // until complete, then let late DOM writes settle (player
-                // iframe injection). onPageFinished alone fires per subframe
-                // and would capture partial HTML with no player URLs.
+                view.post { safelyLoad(view, url, gen) }
+                // Wait for the MAIN document (not subframes), then for its
+                // content to settle: readyState complete plus a stable
+                // document length across polls, exiting early when a
+                // content marker (server list / embed / video) is present
+                // or a challenge is visible. Replaces the old fixed
+                // complete + 1.5s guess, which was both slow on fast pages
+                // and short on slow player injection. onPageFinished alone
+                // fires per subframe and would capture partial HTML.
                 var elapsed = 0L
-                while (elapsed < timeoutMs) {
-                    kotlinx.coroutines.delay(500)
-                    elapsed += 500
-                    if (evalJs(view, "document.readyState") == "complete") {
-                        kotlinx.coroutines.delay(1500)
-                        break
-                    }
+                var lastLen = -1
+                var stablePolls = 0
+                var completeAt = -1L
+                while (elapsed < timeoutMs - 2000) {
+                    kotlinx.coroutines.delay(300)
+                    elapsed += 300
+                    val probe = evalJs(
+                        view,
+                        "(function(){var h=document.documentElement.outerHTML||'';" +
+                            "var bad=h.indexOf('Just a moment')>=0||" +
+                            "h.indexOf('Performing security verification')>=0||" +
+                            "h.indexOf('Attention Required! | Cloudflare')>=0;" +
+                            "var marker=bad?'CHALLENGE':" +
+                            "(document.querySelector('li[data-link],iframe[src],video')?'CONTENT':'NONE');" +
+                            "return document.readyState+'|'+h.length+'|'+marker;})()",
+                        gen,
+                    ) ?: continue
+                    val parts = probe.split('|')
+                    if (parts.size < 3) continue
+                    if (parts[2] == "CHALLENGE") break
+                    if (parts[0] != "complete") continue
+                    if (completeAt < 0) completeAt = elapsed
+                    val len = parts[1].toIntOrNull() ?: -1
+                    if (len == lastLen) stablePolls++ else stablePolls = 0
+                    lastLen = len
+                    val needed = if (parts[2] == "CONTENT") 2 else 4
+                    if (stablePolls >= needed) break
+                    if (elapsed - completeAt > 4000) break
                 }
-                evalJs(view, "(function(){return document.documentElement.outerHTML;})()")
+                evalJs(view, "(function(){return document.documentElement.outerHTML;})()", gen)
             }
         } catch (e: Exception) {
             null
         }
     }
 
-    private fun safelyLoad(view: WebView, url: String) {
+    private fun safelyLoad(view: WebView, url: String, gen: Int) {
+        // A load posted by an operation that has since timed out must not
+        // navigate over the operation that now owns the WebView.
+        if (gen != opGen.get()) return
         try {
             view.loadUrl(url)
         } catch (e: Exception) {
@@ -92,25 +214,36 @@ class HiddenJsRunner {
      * HTML itself when challenged so Fetcher routes it to the manual page.
      * loadPage() above is untouched (plain loads + StreamHG interstitials).
      */
-    suspend fun loadWatchPage(url: String, timeoutMs: Long = 60000): String? {
+    suspend fun loadWatchPage(url: String, timeoutMs: Long = 60000): String? =
+        opMutex.withLock { loadWatchPageLocked(url, timeoutMs) }
+
+    private suspend fun loadWatchPageLocked(url: String, timeoutMs: Long): String? {
         val view = webView ?: return null
         val prevClient = try {
             view.webViewClient
         } catch (e: Exception) {
             null
         }
-        val gen = watchGen.incrementAndGet()
+        val gen = opGen.incrementAndGet()
         val pageDone = CompletableDeferred<Unit>()
         try {
             return kotlinx.coroutines.withTimeout(timeoutMs) {
                 view.post {
                     view.webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            v: WebView?,
+                            request: WebResourceRequest?,
+                        ): Boolean {
+                            if (request?.isForMainFrame != true) return false
+                            return !WebViewNavPolicy.isSchemeAllowed(request.url?.toString())
+                        }
+
                         override fun onPageFinished(v: WebView?, u: String?) {
                             // Main frame only (frame URL == WebView URL), and
                             // only this generation — the WebView is shared, so
                             // stale callbacks from a previous call must not
                             // unblock the current one.
-                            if (gen == watchGen.get() && v != null && u != null && u == v.url) {
+                            if (gen == opGen.get() && v != null && u != null && u == v.url) {
                                 if (!pageDone.isCompleted) pageDone.complete(Unit)
                             }
                         }
@@ -120,7 +253,7 @@ class HiddenJsRunner {
                             detail: RenderProcessGoneDetail?,
                         ): Boolean = true
                     }
-                    safelyLoad(view, url)
+                    safelyLoad(view, url, gen)
                 }
                 // Real navigation of THIS page — never a stale readyState from
                 // the previous document (or about:blank before navigation
@@ -140,6 +273,7 @@ class HiddenJsRunner {
                         "'form[method=\"post\"] button'];for(var i=0;i<s.length;i++)" +
                         "{var b=document.querySelector(s[i]);if(b){try{b.click();}catch(e){}" +
                         "return 'clicked:'+s[i];}}return 'none';})()",
+                    gen,
                 )
                 if (clicked == null || clicked == "none") {
                     // Fallback: the form holding a View field (or inside
@@ -159,10 +293,11 @@ class HiddenJsRunner {
                             "if(f.requestSubmit){f.requestSubmit();}else{f.submit();}}" +
                             "return 'submitted:'+i;}}catch(e){return 'err:'+i;}}" +
                             "return 'none';})()",
+                        gen,
                     )
                 }
                 // Wait for the goal (server list), not a fixed delay.
-                repeat(50) {
+                repeat(62) {
                     val probe = evalJs(
                         view,
                         "(function(){var h=document.documentElement.outerHTML||'';" +
@@ -172,15 +307,16 @@ class HiddenJsRunner {
                             "if(bad)return 'CHALLENGE';" +
                             "var n=(h.match(/<li[^>]*data-link=/g)||[]).length;" +
                             "if(n>0)return 'SERVERS:'+n;return 'WAIT';})()",
+                        gen,
                     )
                     if (probe != null && probe.startsWith("SERVERS:")) {
-                        return@withTimeout evalJs(view, "(function(){return document.documentElement.outerHTML;})()")
+                        return@withTimeout evalJs(view, "(function(){return document.documentElement.outerHTML;})()", gen)
                     }
                     if (probe == "CHALLENGE") {
                         // Let Fetcher detect it and route to the manual page.
-                        return@withTimeout evalJs(view, "(function(){return document.documentElement.outerHTML;})()")
+                        return@withTimeout evalJs(view, "(function(){return document.documentElement.outerHTML;})()", gen)
                     }
-                    kotlinx.coroutines.delay(500)
+                    kotlinx.coroutines.delay(400)
                 }
                 // Timeout with no servers and no challenge: diagnosable null.
                 null
@@ -208,17 +344,19 @@ class HiddenJsRunner {
         apiPath: String,
         headers: Map<String, String>,
         timeoutMs: Long = 45000,
+    ): String? = opMutex.withLock { fetchJsonLocked(pageUrl, apiPath, headers, timeoutMs) }
+
+    private suspend fun fetchJsonLocked(
+        pageUrl: String,
+        apiPath: String,
+        headers: Map<String, String>,
+        timeoutMs: Long,
     ): String? {
         val view = webView ?: return null
-        fun dlog(s: String) {
-            try {
-                android.util.Log.d("EgyDead", "watchJson: " + s.take(300))
-            } catch (e: Exception) {
-            }
-        }
+        fun dlog(msg: String) = debugLog(view, "EgyDead", "watchJson: " + msg.take(300))
         return try {
             kotlinx.coroutines.withTimeout(timeoutMs) {
-                val page = loadPage(pageUrl, (timeoutMs - 15000).coerceAtLeast(15000)) ?: run {
+                val page = loadPageLocked(pageUrl, (timeoutMs - 15000).coerceAtLeast(15000)) ?: run {
                     dlog("page load returned null")
                     return@withTimeout null
                 }
@@ -227,8 +365,9 @@ class HiddenJsRunner {
                     dlog("page too short")
                     return@withTimeout null
                 }
-                val loc = evalJs(view, "(function(){return location.origin+'|'+location.href;})()")
-                dlog("location=" + loc)
+                val gen = opGen.get()
+                val loc = evalJs(view, "(function(){return location.origin;})()", gen)
+                dlog("origin=" + loc)
                 val headersJson = try {
                     org.json.JSONObject(headers as Map<String, String>).toString()
                 } catch (e: Exception) {
@@ -246,22 +385,24 @@ class HiddenJsRunner {
                         ".catch(function(e){window.__apierr=String((e&&e.message)||e).slice(0,120);});}" +
                         "catch(e){window.__apierr=String((e&&e.message)||e).slice(0,120);}" +
                         "'started';",
+                    gen,
                 )
                 dlog("kick=" + kick)
-                repeat(50) {
+                repeat(100) {
                     val probe = evalJs(
                         view,
                         "(function(){if(window.__apires)return 'DONE:'+window.__apires.length;" +
                             "if(window.__apierr)return 'FAIL:'+window.__apierr;" +
                             "return 'WAIT';})()",
+                        gen,
                     )
                     if (probe != null && probe.startsWith("DONE:")) {
-                        val raw = evalJs(view, "(function(){return window.__apires;})()")
+                        val raw = evalJs(view, "(function(){return window.__apires;})()", gen)
                         try {
                             val jo = org.json.JSONObject(raw ?: "")
                             val code = jo.optInt("status", 0)
                             val body = jo.optString("body", "")
-                            dlog("done status=" + code + " bodyLen=" + body.length + " head=" + body.replace(Regex("\\s+"), " ").trim().take(120))
+                            dlog("done status=" + code + " bodyLen=" + body.length)
                             if (code in 200..299) {
                                 return@withTimeout body.takeIf { it.isNotBlank() }
                             }
@@ -275,22 +416,24 @@ class HiddenJsRunner {
                         dlog("probe=" + probe.take(160))
                         return@withTimeout null
                     }
-                    kotlinx.coroutines.delay(500)
+                    kotlinx.coroutines.delay(250)
                 }
                 dlog("poll timeout")
                 null
             }
         } catch (e: Exception) {
-            try {
-                android.util.Log.d("EgyDead", "watchJson: exception " + e.javaClass.simpleName)
-            } catch (e2: Exception) {
-            }
+            debugLog(view, "EgyDead", "watchJson: exception " + e.javaClass.simpleName)
             null
         }
     }
 
-    private suspend fun evalJs(view: WebView, script: String): String? {        val raw: String? = suspendCancellableCoroutine { cont ->
+    private suspend fun evalJs(view: WebView, script: String, gen: Int): String? {
+        val raw: String? = suspendCancellableCoroutine { cont ->
             view.post {
+                if (gen != opGen.get()) {
+                    if (!cont.isCompleted) cont.resume(null) {}
+                    return@post
+                }
                 try {
                     view.evaluateJavascript(script) { result ->
                         if (!cont.isCompleted) cont.resume(result) {}
@@ -307,8 +450,12 @@ class HiddenJsRunner {
         }
     }
 
-    suspend fun executeDecoder(script: String, pageUrl: String): String? {
+    suspend fun executeDecoder(script: String, pageUrl: String): String? =
+        opMutex.withLock { executeDecoderLocked(script, pageUrl) }
+
+    private suspend fun executeDecoderLocked(script: String, pageUrl: String): String? {
         val view = webView ?: return null
+        val gen = opGen.incrementAndGet()
         // NOTE: `var document = ...` / `var window = ...` CANNOT shadow real
         // browser globals (read-only), so a plain prefix silently runs the
         // decoder against a real blank page and captures nothing. Instead the
@@ -341,9 +488,9 @@ class HiddenJsRunner {
             append("console:{log:function(){},error:function(){},warn:function(){}}")
             append("};")
         }
-        evalJs(view, setup)
-        evalJs(view, "with(__scope){\n$clean\n}")
-        val result = evalJs(view, "'__CAPTURED__:'+__cap") ?: return null
+        evalJs(view, setup, gen)
+        evalJs(view, "with(__scope){\n$clean\n}", gen)
+        val result = evalJs(view, "'__CAPTURED__:'+__cap", gen) ?: return null
         val marker = "__CAPTURED__:"
         val idx = result.indexOf(marker)
         return if (idx >= 0) result.substring(idx + marker.length) else null
@@ -368,8 +515,20 @@ fun HiddenJsWebView(runner: HiddenJsRunner) {
                 // solved cookies through the global CookieManager.
                 CookieManager.getInstance().setAcceptCookie(true)
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                // Resume persisted solved sessions (survives process death).
+                CfSessionStore.restoreIntoWebView(ctx)
                 // A dead renderer must never take the app down with it.
                 webViewClient = object : WebViewClient() {
+                    // Hidden runner loads arbitrary embed hosts by design,
+                    // but main-frame navigation stays https-only.
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                    ): Boolean {
+                        if (request?.isForMainFrame != true) return false
+                        return !WebViewNavPolicy.isSchemeAllowed(request.url?.toString())
+                    }
+
                     override fun onRenderProcessGone(
                         view: WebView?,
                         detail: RenderProcessGoneDetail?,
@@ -424,8 +583,24 @@ fun ChallengeWebView(
                         settings.mediaPlaybackRequiresUserGesture = false
                         CookieManager.getInstance().setAcceptCookie(true)
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                        CfSessionStore.restoreIntoWebView(ctx)
                         settings.userAgentString = userAgent
+                        val challengeHost = WebViewNavPolicy.hostOf(url)
                         webViewClient = object : WebViewClient() {
+                            // Pin main-frame navigation to https on the
+                            // challenge host (subdomains/siblings + Cloudflare
+                            // domains for the interstitial itself). Subframes
+                            // (Turnstile) are not gated.
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                            ): Boolean {
+                                if (request?.isForMainFrame != true) return false
+                                return !WebViewNavPolicy.isAllowedForChallenge(
+                                    request.url?.toString(), challengeHost,
+                                )
+                            }
+
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                 super.onPageStarted(view, url, favicon)
                             }
@@ -533,17 +708,13 @@ fun ChallengeWebView(
             // document twice in a row with changed cookies. Stale cookies alone
             // never count — otherwise the page flashes and loops.
             if (cleanPasses >= 2) {
-                try {
-                    android.util.Log.d(
-                        "EgyDead",
-                        "challenge SOLVED url=..." + url.takeLast(50) +
-                            " cleanPasses=" + cleanPasses,
-                    )
-                } catch (e: Exception) {
-                }
+                debugLog(view, "EgyDead", "challenge SOLVED cleanPasses=" + cleanPasses)
                 // Pass the actually-loaded page along so the fetcher resumes
                 // from it instead of refetching from zero (same evaluate
                 // style as HiddenJsRunner.loadPage, no extra WebView).
+                // Persist immediately: flush the WebView cookie DB to disk
+                // so killing the app right after a solve cannot lose it.
+                CfSessionStore.flushWebViewCookies()
                 onCleared(cookies, currentHtml(view))
                 return@LaunchedEffect
             }

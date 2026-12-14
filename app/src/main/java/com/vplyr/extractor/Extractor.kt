@@ -119,3 +119,67 @@ object ExtractorUa {
         "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) " +
             "Chrome/126.0.0.0 Mobile Safari/537.36"
 }
+
+/**
+ * Classified extraction failure shared by the extractors (audit 9), modelled
+ * on EgyDeadFailure. [message] is the user-facing Arabic text: PlayerViewModel
+ * already surfaces exception messages in its error UI and catches generic
+ * Exception around describe/loadSeason/resolveStream, so throwing this
+ * instead of returning null is safe there and far more diagnosable than the
+ * old "everything is null" contract. [detail] carries the technical reason
+ * (query strings/tokens must already be redacted by the caller).
+ */
+class ExtractionFailure(
+    val kind: Kind,
+    message: String,
+    val detail: String = "",
+) : Exception(message) {
+    enum class Kind {
+        NETWORK, NO_SERVERS, PARSE_FAILED, ALL_SERVERS_FAILED,
+        SELECTED_SERVER_MISSING, SELECTED_SERVER_FAILED, NOT_FOUND,
+    }
+
+    companion object {
+        fun network(detail: String) = ExtractionFailure(
+            Kind.NETWORK,
+            "تعذّر الوصول للصفحة (شبكة/HTTP).",
+            detail,
+        )
+
+        fun noServers(detail: String = "") = ExtractionFailure(
+            Kind.NO_SERVERS,
+            "لا توجد سيرفرات متاحة في صفحة الحلقة.",
+            detail,
+        )
+
+        fun parseFailed(detail: String = "") = ExtractionFailure(
+            Kind.PARSE_FAILED,
+            "تعذّر فهم بنية الصفحة — ربما تغيّر قالب الموقع.",
+            detail,
+        )
+
+        fun allServersFailed(detail: String) = ExtractionFailure(
+            Kind.ALL_SERVERS_FAILED,
+            "السيرفر غير متاح — فشلت كل السيرفرات.",
+            detail,
+        )
+
+        fun selectedServerMissing(label: String = "") = ExtractionFailure(
+            Kind.SELECTED_SERVER_MISSING,
+            if (label.isBlank()) {
+                "السيرفر المختار غير موجود في هذه الحلقة."
+            } else {
+                "السيرفر المختار «$label» غير موجود في هذه الحلقة."
+            },
+        )
+
+        fun selectedServerFailed(label: String, detail: String) = ExtractionFailure(
+            Kind.SELECTED_SERVER_FAILED,
+            "تعذّر تشغيل السيرفر المختار «$label» — جرّب سيرفرًا آخر من قائمة Server's.",
+            detail,
+        )
+
+        fun notFound(message: String, detail: String = "") =
+            ExtractionFailure(Kind.NOT_FOUND, message, detail)
+    }
+}

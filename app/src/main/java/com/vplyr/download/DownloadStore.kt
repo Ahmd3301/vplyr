@@ -31,8 +31,14 @@ internal class DownloadStore(context: Context) {
                     userAgent = o.optString("userAgent"),
                     origin = o.optString("origin"),
                     extraHeaders = o.optString("extraHeaders"),
-                    drmKey = o.optString("drmKey"),
-                    drmKid = o.optString("drmKid"),
+                    // Key material is not read back: legacy rows that stored
+                    // it keep only the fact that the stream needs a key, so
+                    // the DRM download refusal still applies after restore.
+                    drmKey = "",
+                    drmKid = "",
+                    hasDrmKey = o.optBoolean("hasDrmKey") ||
+                        o.optString("drmKey").isNotBlank() ||
+                        o.optString("drmKid").isNotBlank(),
                     status = runCatching { DownloadStatus.valueOf(o.optString("status")) }
                         .getOrDefault(DownloadStatus.QUEUED),
                     downloadedBytes = o.optLong("downloadedBytes"),
@@ -62,8 +68,7 @@ internal class DownloadStore(context: Context) {
                         .put("userAgent", t.userAgent)
                         .put("origin", t.origin)
                         .put("extraHeaders", t.extraHeaders)
-                        .put("drmKey", t.drmKey)
-                        .put("drmKid", t.drmKid)
+                        .put("hasDrmKey", t.hasDrmKey || t.drmKey.isNotBlank() || t.drmKid.isNotBlank())
                         .put("status", t.status.name)
                         .put("downloadedBytes", t.downloadedBytes)
                         .put("totalBytes", t.totalBytes)

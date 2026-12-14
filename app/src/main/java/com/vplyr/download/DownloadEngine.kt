@@ -1,7 +1,9 @@
 package com.vplyr.download
 
 import android.content.Context
-import android.net.Uri
+import com.vplyr.player.Redact
+import com.vplyr.player.UrlShape
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -45,6 +47,30 @@ class DownloadEngine private constructor(context: Context) {
         .retryOnConnectionFailure(true)
         .followRedirects(true)
         .followSslRedirects(true)
+        // Redirect guard, per network request: the original URL rides in the
+        // request tag. An https download may never be redirected down to
+        // cleartext, and credential headers never cross to another host.
+        // (followSslRedirects(false) would also block harmless http->https
+        // upgrades, so the check is done here instead.)
+        .addNetworkInterceptor { chain ->
+            val request = chain.request()
+            val original = request.tag(String::class.java)
+            if (original != null) {
+                val current = request.url.toString()
+                if (UrlShape.isDowngrade(original, current)) {
+                    throw IOException("Refused https to http redirect")
+                }
+                if (UrlShape.isCrossHost(original, current)) {
+                    val stripped = request.newBuilder()
+                        .removeHeader("Cookie")
+                        .removeHeader("Authorization")
+                        .removeHeader("Proxy-Authorization")
+                        .build()
+                    return@addNetworkInterceptor chain.proceed(stripped)
+                }
+            }
+            chain.proceed(request)
+        }
         .build()
 
     private val headersByUrl = ConcurrentHashMap<String, Map<String, String>>()
@@ -117,6 +143,7 @@ class DownloadEngine private constructor(context: Context) {
             extraHeaders = extraHeaders,
             drmKey = drmKey,
             drmKid = drmKid,
+            hasDrmKey = drmKey.isNotBlank() || drmKid.isNotBlank(),
             status = DownloadStatus.QUEUED,
             createdAt = System.currentTimeMillis(),
         )
@@ -153,6 +180,7 @@ class DownloadEngine private constructor(context: Context) {
     }
 
     fun cancel(id: String) {
+        find(id)?.let { forgetHeaders(it) }
         runningTransfers.remove(id)?.pause()
         runningJobs.remove(id)?.cancel()
         runCatching { stream().remove(id) }
@@ -175,6 +203,7 @@ class DownloadEngine private constructor(context: Context) {
 
     fun removeCompleted() {
         _tasks.value.filter { it.status == DownloadStatus.COMPLETED }.forEach { t ->
+            forgetHeaders(t)
             store.deleteTaskFiles(t.id)
             runCatching { stream().remove(t.id) }
         }
@@ -203,6 +232,7 @@ class DownloadEngine private constructor(context: Context) {
         extraHeaders = extraHeaders,
         drmKey = drmKey,
         drmKid = drmKid,
+        hasDrmKey = drmKey.isNotBlank() || drmKid.isNotBlank(),
         status = DownloadStatus.QUEUED,
         createdAt = System.currentTimeMillis(),
     )
@@ -236,6 +266,8 @@ class DownloadEngine private constructor(context: Context) {
                     }
                 }
                 withContext(Dispatchers.Main.immediate) { onReady(options) }
+            } catch (t: CancellationException) {
+                throw t
             } catch (t: Throwable) {
                 val message = describe(t)
                 withContext(Dispatchers.Main.immediate) { onError(message) }
@@ -278,6 +310,8 @@ class DownloadEngine private constructor(context: Context) {
                         },
                     )
                 }
+            } catch (t: CancellationException) {
+                throw t
             } catch (t: Throwable) {
                 val message = describe(t)
                 lastError[task.id] = message
@@ -340,7 +374,7 @@ class DownloadEngine private constructor(context: Context) {
      * through this check.
      */
     private fun carriesDrmKey(task: DownloadTask): Boolean =
-        task.drmKey.isNotBlank() || task.drmKid.isNotBlank()
+        task.hasDrmKey || task.drmKey.isNotBlank() || task.drmKid.isNotBlank()
 
     private fun refuseDrm(task: DownloadTask) {
         lastError[task.id] = DRM_REFUSAL
@@ -398,6 +432,7 @@ class DownloadEngine private constructor(context: Context) {
                 persist(force = true)
             } catch (t: Throwable) {
                 runningTransfers.remove(task.id)
+                if (t is CancellationException && !job.isPaused) throw t
                 val wasPaused = job.isPaused
                 update(task.id) {
                     if (wasPaused) {
@@ -406,7 +441,7 @@ class DownloadEngine private constructor(context: Context) {
                         it.copy(
                             status = DownloadStatus.FAILED,
                             speedBps = 0L,
-                            error = t.message ?: t.javaClass.simpleName,
+                            error = describe(t),
                         )
                     }
                 }
@@ -449,6 +484,8 @@ class DownloadEngine private constructor(context: Context) {
                         onReady = { syncFromMedia3() },
                     )
                 }
+            } catch (t: CancellationException) {
+                throw t
             } catch (t: Throwable) {
                 lastError[task.id] = describe(t)
                 update(task.id) {
@@ -464,7 +501,7 @@ class DownloadEngine private constructor(context: Context) {
     /** Fails fast, with a readable reason, when the manifest is not fetchable. */
     private fun preflight(task: DownloadTask) {
         if (task.kind == DownloadKind.PROGRESSIVE) return
-        val builder = okhttp3.Request.Builder().url(task.url).get().header("Range", "bytes=0-1023")
+        val builder = okhttp3.Request.Builder().url(task.url).tag(task.url).get().header("Range", "bytes=0-1023")
         headersFor(task.url).forEach { (k, v) -> builder.header(k, v) }
         client.newCall(builder.build()).execute().use { response ->
             if (!response.isSuccessful) {
@@ -485,14 +522,14 @@ class DownloadEngine private constructor(context: Context) {
 
     private fun describe(t: Throwable): String {
         val raw = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
-        return raw.replace("\n", " ").take(160)
+        return Redact.text(raw).replace("\n", " ").take(160)
     }
 
     private fun stream(): StreamDownloads {
         stream?.let { return it }
         synchronized(this) {
             stream?.let { return it }
-            val created = StreamDownloads(appContext, ::headersFor) { id, download, message ->
+            val created = StreamDownloads(appContext, ::headersFor, { id, download, message ->
                 if (id != null && !message.isNullOrBlank()) lastError[id] = message
                 // Callbacks can arrive while the instance is still being built.
                 // Touching stream() from there would create a second SimpleCache
@@ -504,9 +541,21 @@ class DownloadEngine private constructor(context: Context) {
                         runCatching { syncFromMedia3() }
                     }
                 }
-            }
+            }, registerHeaders = { url, headers -> rememberHeadersFor(url, headers) })
             stream = created
             return created
+        }
+    }
+
+    /**
+     * Releases Media3's download manager/cache and drops the reference so a
+     * later use rebuilds it. Not called on service stop: the engine is a
+     * process singleton and offline playback reads the same cache.
+     */
+    fun releaseStreamDownloads() {
+        synchronized(this) {
+            stream?.let { runCatching { it.release() } }
+            stream = null
         }
     }
 
@@ -726,6 +775,13 @@ class DownloadEngine private constructor(context: Context) {
         io.execute { runCatching { store.save(snapshot) } }
     }
 
+    // Headers are matched exact-URL first, then by the manifest's directory
+    // prefix — never by bare host, so one download's Referer/Cookie cannot
+    // leak into another download that happens to share a CDN host. Entries
+    // are rebuilt from the persisted task list on restore, and Media3
+    // requests additionally carry their headers in DownloadRequest data.
+    private val headersByPrefix = ConcurrentHashMap<String, Map<String, String>>()
+
     private fun rememberHeaders(task: DownloadTask) {
         val map = linkedMapOf<String, String>()
         if (task.userAgent.isNotBlank()) map["User-Agent"] = task.userAgent
@@ -733,19 +789,30 @@ class DownloadEngine private constructor(context: Context) {
         if (task.origin.isNotBlank()) map["Origin"] = task.origin
         parseExtraHeaders(task.extraHeaders).forEach { (k, v) -> map[k] = v }
         if (map.isEmpty()) return
-        headersByUrl[task.url] = map
-        headersByUrl[task.url.substringBefore('?')] = map
-        hostOf(task.url)?.let { headersByUrl["host:" + it] = map }
+        rememberHeadersFor(task.url, map)
+    }
+
+    private fun rememberHeadersFor(url: String, map: Map<String, String>) {
+        if (map.isEmpty() || url.isBlank()) return
+        headersByUrl[url] = map
+        headersByUrl[url.substringBefore('?')] = map
+        UrlShape.directoryPrefix(url)?.let { headersByPrefix[it] = map }
+    }
+
+    private fun forgetHeaders(task: DownloadTask) {
+        headersByUrl.remove(task.url)
+        headersByUrl.remove(task.url.substringBefore('?'))
+        UrlShape.directoryPrefix(task.url)?.let { headersByPrefix.remove(it) }
     }
 
     private fun headersFor(url: String): Map<String, String> {
         headersByUrl[url]?.let { return it }
         headersByUrl[url.substringBefore('?')]?.let { return it }
-        hostOf(url)?.let { host -> headersByUrl["host:" + host]?.let { return it } }
-        return emptyMap()
+        return headersByPrefix.entries
+            .filter { UrlShape.isUnderDirectory(url, it.key) }
+            .maxByOrNull { it.key.length }?.value
+            ?: emptyMap()
     }
-
-    private fun hostOf(url: String): String? = runCatching { Uri.parse(url).host?.lowercase() }.getOrNull()
 
     private fun parseExtraHeaders(raw: String): Map<String, String> {
         if (raw.isBlank()) return emptyMap()
@@ -792,4 +859,4 @@ class DownloadEngine private constructor(context: Context) {
 
 /** Kept out of the engine so a future change of transport stays local. */
 internal fun transferError(t: Throwable): String =
-    if (t is IOException) (t.message ?: "network error") else t.javaClass.simpleName
+    if (t is IOException) Redact.text(t.message ?: "network error") else t.javaClass.simpleName

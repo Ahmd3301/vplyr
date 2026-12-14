@@ -57,7 +57,8 @@ internal class ProgressiveJob(
     private data class Plan(val total: Long, val ranged: Boolean)
 
     private fun request(): Request.Builder =
-        Request.Builder().url(url).get().apply {
+        // Tag carries the original URL for the client's redirect guard.
+        Request.Builder().url(url).tag(url).get().apply {
             headers.forEach { (k, v) -> header(k, v) }
             header("Accept-Encoding", "identity")
         }
@@ -135,6 +136,14 @@ internal class ProgressiveJob(
             val stateFile = File(dir, "segments.json")
 
             val plan = probe()
+            if (plan.total > 0) {
+                // Refuse up front rather than filling the device mid-transfer.
+                val usable = runCatching { dir.usableSpace }.getOrDefault(Long.MAX_VALUE)
+                val already = File(dir, "media.bin").length()
+                if (plan.total - already > usable - MIN_FREE_BYTES) {
+                    throw IOException("Not enough free storage for this download")
+                }
+            }
             if (plan.total == 0L) {
                 dataFile.createNewFile()
                 onProgress(0L, 0L, 0L)
@@ -216,7 +225,14 @@ internal class ProgressiveJob(
                         if (resp.code == 200 && from > 0L) {
                             throw IOException("server ignored range request")
                         }
-                        if (!resp.isSuccessful) throw IOException("HTTP " + resp.code)
+                        if (!resp.isSuccessful) {
+                            // A 4xx (other than timeout/rate-limit) will not
+                            // heal by retrying; fail with the code at once.
+                            if (resp.code in 400..499 && resp.code != 408 && resp.code != 429) {
+                                throw FatalHttpException(resp.code)
+                            }
+                            throw IOException("HTTP " + resp.code)
+                        }
                         val body = resp.body ?: throw IOException("empty body")
                         body.byteStream().use { input ->
                             val buf = ByteArray(BUFFER_BYTES)
@@ -232,8 +248,14 @@ internal class ProgressiveJob(
                             }
                         }
                     }
+                } catch (t: FatalHttpException) {
+                    throw t
                 } catch (t: Throwable) {
                     if (paused) return
+                    if (t is InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw IOException("download interrupted", t)
+                    }
                     attempt++
                     if (attempt > MAX_RETRIES) {
                         throw IOException(t.message ?: "download failed", t)
@@ -247,7 +269,11 @@ internal class ProgressiveJob(
         }
     }
 
+    private class FatalHttpException(code: Int) : IOException("HTTP " + code)
+
     companion object {
+        private const val MIN_FREE_BYTES = 100L * 1024 * 1024
+
         /**
          * Connections per file. One place to tune: the downloader splits the
          * file into this many ranges, and small files get fewer because no
