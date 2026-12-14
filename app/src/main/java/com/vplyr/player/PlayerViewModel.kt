@@ -46,6 +46,8 @@ import com.vplyr.extractor.EgyDeadExtractor
 import com.vplyr.extractor.EgyDeadFailure
 import com.vplyr.extractor.FaselHdExtractor
 import com.vplyr.extractor.MajedExtractor
+import com.vplyr.extractor.OstoraExtractor
+import com.vplyr.main.OstoraConfigStore
 import com.vplyr.extractor.Fetcher
 import com.vplyr.extractor.BrowserNotReadyException
 import com.vplyr.extractor.JsExecutor
@@ -1263,6 +1265,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             id.equals("egydead", ignoreCase = true) -> EgyDeadExtractor(js)
             id.equals("krmzy", ignoreCase = true) -> KrmzyExtractor()
             id.equals("topcinema", ignoreCase = true) -> TopCinemaExtractor()
+            id.equals("ostora", ignoreCase = true) ->
+                OstoraExtractor { OstoraConfigStore.load(getApplication()) }
             else -> throw IllegalArgumentException("Unknown extractor")
         }
     }

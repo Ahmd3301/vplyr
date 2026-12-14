@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -1078,7 +1079,7 @@ private fun SettingsPage(vm: MainViewModel, s: MainUiState) {
         }
         Spacer(Modifier.height(10.dp))
         Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
-            Text("vplyr 2.2.6", color = t.sub.copy(alpha = 0.7f), fontSize = 11.sp)
+            Text("vplyr 2.2.7", color = t.sub.copy(alpha = 0.7f), fontSize = 11.sp)
         }
     }
 }
@@ -1422,6 +1423,9 @@ private fun MenuOverlay(
         Column(
             Modifier
                 .align(Alignment.TopEnd)
+                // Reference .menu is content-width (nowrap items); without
+                // this the fillMaxWidth rows stretch it across the screen.
+                .width(IntrinsicSize.Max)
                 .padding(top = actsTop, end = Dimens.gap)
                 .onSizeChanged { menuWidthPx = it.width; menuHeightPx = it.height }
                 .graphicsLayer {
