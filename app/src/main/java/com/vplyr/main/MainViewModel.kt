@@ -65,6 +65,14 @@ data class MainUiState(
     val drmKid: String = "",
     val licenseUrl: String = "",
     val cacheSize: String = "",
+    val ostoraBase: String = OstoraConfig.DEFAULT_BASE,
+    val ostoraUa: String = OstoraConfig.DEFAULT_UA,
+    val ostoraAesKey: String = OstoraConfig.DEFAULT_AES_KEY,
+    val ostoraAesIv: String = OstoraConfig.DEFAULT_AES_IV,
+    val ostoraBaseError: String? = null,
+    val ostoraUaError: String? = null,
+    val ostoraAesKeyError: String? = null,
+    val ostoraAesIvError: String? = null,
     val message: String? = null,
     val resumingFromMs: Long = 0L,
 )
@@ -85,6 +93,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         MainUiState(
             day = prefs.getBoolean("day", false),
             userAgent = prefs.getString("user_agent", "") ?: "",
+            ostoraBase = OstoraConfigStore.load(app).base,
+            ostoraUa = OstoraConfigStore.load(app).ua,
+            ostoraAesKey = OstoraConfigStore.load(app).aesKey,
+            ostoraAesIv = OstoraConfigStore.load(app).aesIv,
         ),
     )
     val ui: StateFlow<MainUiState> = _ui.asStateFlow()
@@ -199,6 +211,49 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun closeSettings() = run { _ui.value = _ui.value.copy(settingsOpen = false) }
+
+    /**
+     * Ostora settings: the draft always updates so typing is never fought,
+     * but only a valid value is persisted - an invalid edit keeps the last
+     * valid stored value and surfaces an inline Arabic error.
+     */
+    fun setOstoraField(field: OstoraField, value: String) {
+        val s = _ui.value
+        val error = OstoraValidation.errorFor(field, value)
+        _ui.value = when (field) {
+            OstoraField.BASE -> s.copy(ostoraBase = value, ostoraBaseError = error)
+            OstoraField.UA -> s.copy(ostoraUa = value, ostoraUaError = error)
+            OstoraField.AES_KEY -> s.copy(ostoraAesKey = value, ostoraAesKeyError = error)
+            OstoraField.AES_IV -> s.copy(ostoraAesIv = value, ostoraAesIvError = error)
+        }
+        if (error == null) {
+            val current = OstoraConfigStore.load(getApplication())
+            OstoraConfigStore.save(
+                getApplication(),
+                when (field) {
+                    OstoraField.BASE -> current.copy(base = value.trim())
+                    OstoraField.UA -> current.copy(ua = value.trim())
+                    OstoraField.AES_KEY -> current.copy(aesKey = value.trim().lowercase())
+                    OstoraField.AES_IV -> current.copy(aesIv = value.trim().lowercase())
+                },
+            )
+        }
+    }
+
+    fun resetOstora() {
+        val d = OstoraConfigStore.reset(getApplication())
+        _ui.value = _ui.value.copy(
+            ostoraBase = d.base,
+            ostoraUa = d.ua,
+            ostoraAesKey = d.aesKey,
+            ostoraAesIv = d.aesIv,
+            ostoraBaseError = null,
+            ostoraUaError = null,
+            ostoraAesKeyError = null,
+            ostoraAesIvError = null,
+        )
+        showMessage("تمت إعادة قيم الأسطورة الافتراضية")
+    }
 
     fun askClearHistory() = run {
         _ui.value = _ui.value.copy(confirmClearOpen = true, menuOpen = false)
