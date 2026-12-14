@@ -74,6 +74,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -1004,6 +1006,8 @@ private fun SettingsPage(vm: MainViewModel, s: MainUiState) {
             )
         }
         Spacer(Modifier.height(10.dp))
+        OstoraSettingsCard(vm, s)
+        Spacer(Modifier.height(10.dp))
         SetCard {
             SetTitle("Storage")
             SettingsRow(
@@ -1024,8 +1028,71 @@ private fun SettingsPage(vm: MainViewModel, s: MainUiState) {
         }
         Spacer(Modifier.height(10.dp))
         Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
-            Text("vplyr 2.2.3", color = t.sub.copy(alpha = 0.7f), fontSize = 11.sp)
+            Text("vplyr 2.2.4", color = t.sub.copy(alpha = 0.7f), fontSize = 11.sp)
         }
+    }
+}
+
+@Composable
+private fun OstoraSettingsCard(vm: MainViewModel, s: MainUiState) {
+    var showKey by remember { mutableStateOf(false) }
+    var showIv by remember { mutableStateOf(false) }
+    SetCard {
+        SetTitle("الأسطورة")
+        FieldRow(
+            icon = Icons.Rounded.Link,
+            label = "BASE",
+            value = s.ostoraBase,
+            onValueChange = { vm.setOstoraField(OstoraField.BASE, it) },
+            placeholder = "https://…/api/v6.2",
+            keyboardType = KeyboardType.Uri,
+            error = s.ostoraBaseError,
+        )
+        FieldRow(
+            icon = Icons.Rounded.Devices,
+            label = "UA",
+            value = s.ostoraUa,
+            onValueChange = { vm.setOstoraField(OstoraField.UA, it) },
+            placeholder = "ostora-5.5",
+            error = s.ostoraUaError,
+        )
+        FieldRow(
+            icon = Icons.Rounded.Key,
+            label = "AES_KEY",
+            value = s.ostoraAesKey,
+            onValueChange = { vm.setOstoraField(OstoraField.AES_KEY, it) },
+            placeholder = "64 hex",
+            error = s.ostoraAesKeyError,
+            visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+            trailing = {
+                SmallIconButton(
+                    if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                    if (showKey) "Hide AES_KEY" else "Show AES_KEY",
+                ) { showKey = !showKey }
+            },
+        )
+        FieldRow(
+            icon = Icons.Rounded.Fingerprint,
+            label = "AES_IV",
+            value = s.ostoraAesIv,
+            onValueChange = { vm.setOstoraField(OstoraField.AES_IV, it) },
+            placeholder = "32 hex",
+            error = s.ostoraAesIvError,
+            visualTransformation = if (showIv) VisualTransformation.None else PasswordVisualTransformation(),
+            trailing = {
+                SmallIconButton(
+                    if (showIv) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                    if (showIv) "Hide AES_IV" else "Show AES_IV",
+                ) { showIv = !showIv }
+            },
+        )
+        SettingsRow(
+            icon = Icons.Rounded.Refresh,
+            title = "إعادة القيم الافتراضية",
+            subtitle = "BASE / UA / AES_KEY / AES_IV",
+            badge = "Reset",
+            onClick = { vm.resetOstora() },
+        )
     }
 }
 
@@ -1099,6 +1166,8 @@ private fun FieldRow(
     onValueChange: (String) -> Unit,
     placeholder: String,
     keyboardType: KeyboardType = KeyboardType.Text,
+    error: String? = null,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val t = LocalTokens.current
@@ -1120,6 +1189,7 @@ private fun FieldRow(
                 singleLine = true,
                 textStyle = TextStyle(color = t.tx, fontSize = 13.5.sp),
                 cursorBrush = SolidColor(t.p1),
+                visualTransformation = visualTransformation,
                 keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
                 modifier = Modifier.fillMaxWidth(),
                 decorationBox = { inner ->
@@ -1137,6 +1207,10 @@ private fun FieldRow(
                     }
                 },
             )
+            if (error != null) {
+                Spacer(Modifier.height(2.dp))
+                Text(error, color = t.err, fontSize = 11.sp, maxLines = 2)
+            }
         }
         if (trailing != null) {
             Spacer(Modifier.width(8.dp))
