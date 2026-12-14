@@ -35,3 +35,12 @@ data class DownloadSelection(
     val audio: Int = 0,
     val text: Int = -1,
 )
+
+/**
+ * Numeric height behind a quality label ("1080p" -> 1080), for sorting.
+ * Lexicographic label order puts "720p" above "1080p"; labels without a
+ * height sort last.
+ */
+internal fun qualityHeightOf(label: String): Int =
+    Regex("""(\d{3,4})\s*p""", RegexOption.IGNORE_CASE)
+        .find(label)?.groupValues?.get(1)?.toIntOrNull() ?: 0
