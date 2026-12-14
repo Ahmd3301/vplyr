@@ -15,8 +15,9 @@ import com.vplyr.main.NightTokens
  *   muted #8CA0B0 on surface #0E151E   ~7:1
  *   accent #53BBF4 on surface #0E151E  ~8:1
  *   text  #F1F5F9 on pill   #26384C   ~9:1
- * No gradients, no second hue: the accent is used for played ranges, the radio
- * dot, the active row marker and hover states, and nothing else.
+ * No gradients, no second hue: played ranges and the volume fill use the
+ * text colour, matching the controls and the rest of the app; the accent is
+ * kept for the radio dot, the active row marker and hover states.
  */
 object PlyrColors {
     private val night = NightTokens
@@ -26,9 +27,9 @@ object PlyrColors {
     val ControlColor = night.tx
     val ControlsGradientTop = Color.Transparent
     val ControlsGradientBottom = night.bgDim
-    val RangeTrack = Main.copy(alpha = 0.22f)
-    val RangeBuffered = Main.copy(alpha = 0.28f)
-    val RangePlayed = Main
+    val RangeTrack = night.tx.copy(alpha = 0.22f)
+    val RangeBuffered = night.tx.copy(alpha = 0.38f)
+    val RangePlayed = night.tx
     val RangeThumb = night.tx
     val RangeThumbActiveRing = night.rim
     val MenuBackground = night.card
@@ -42,7 +43,7 @@ object PlyrColors {
     val TooltipText = night.tx
     val CaptionBackground = night.bgDim
     val CaptionText = night.tx
-    val LoadingStripe = Main.copy(alpha = 0.35f)
+    val LoadingStripe = night.tx.copy(alpha = 0.35f)
 
     // Backward-compat aliases used by remaining components
     val Background = VideoBackground
