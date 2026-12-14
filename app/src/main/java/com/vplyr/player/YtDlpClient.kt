@@ -5,14 +5,21 @@ import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
+import java.util.concurrent.Callable
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class YoutubeMediaOption(
     val label: String,
@@ -30,26 +37,87 @@ class YtDlpClient(private val context: Context) {
     fun fetch(json: String, callback: (String) -> Unit) {
         val appContext = context.applicationContext
         val data = Base64.encodeToString(json.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        // Exactly one callback, whichever path answers first.
+        val delivered = AtomicBoolean(false)
+        val deliver: (String) -> Unit = { text ->
+            if (delivered.compareAndSet(false, true)) {
+                mainHandler.post { callback(text) }
+            }
+        }
 
         executor.execute {
-            val providerText = queryProvider(appContext, data)
-            if (providerText.isNotBlank()) {
-                mainHandler.post { callback(providerText) }
+            if (!verifyPeer(appContext)) {
+                deliver("Error: ExYouTube identity check failed")
                 return@execute
             }
-            broadcastFallback(appContext, data, callback)
+            // The provider query blocks until extraction finishes; bound it so
+            // one hung IPC cannot wedge every later request behind it.
+            val query = executor.submit(Callable { queryProvider(appContext, data) })
+            val providerText = try {
+                query.get(QUERY_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            } catch (e: TimeoutException) {
+                query.cancel(true)
+                ""
+            } catch (e: Exception) {
+                ""
+            }
+            if (providerText.isNotBlank()) {
+                deliver(providerText)
+                return@execute
+            }
+            broadcastFallback(appContext, data, deliver)
         }
+    }
+
+    /**
+     * Trust-on-first-use peer check: the package name alone proves nothing
+     * (any sideloaded app can claim it if the real one is absent), so pin the
+     * signing-certificate digest seen on first use and refuse a later change.
+     * There is no published digest to pin against, hence TOFU rather than a
+     * hard-coded pin; a missing package simply falls through to the error
+     * paths below.
+     */
+    private fun verifyPeer(context: Context): Boolean {
+        val digest = signingDigest(context) ?: return true
+        val prefs = context.getSharedPreferences(PEER_PREFS, Context.MODE_PRIVATE)
+        val pinned = prefs.getString(PEER_DIGEST_KEY, null)
+        if (pinned == null) {
+            prefs.edit().putString(PEER_DIGEST_KEY, digest).apply()
+            return true
+        }
+        return pinned == digest
+    }
+
+    private fun signingDigest(context: Context): String? = try {
+        val pm = context.packageManager
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            pm.getPackageInfo(EXYOUTUBE_PACKAGE, PackageManager.GET_SIGNING_CERTIFICATES)
+                .signingInfo?.apkContentsSigners
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(EXYOUTUBE_PACKAGE, PackageManager.GET_SIGNATURES).signatures
+        }
+        val first = signatures?.firstOrNull() ?: return null
+        MessageDigest.getInstance("SHA-256").digest(first.toByteArray())
+            .joinToString("") { "%02x".format(it) }
+    } catch (e: Exception) {
+        null
     }
 
     /**
      * المسار الأساسي الموثوق: يستعلم من ContentProvider الخاص بـ ExYouTube
      * (content://com.exyoutube.app.result/?data=<base64>). الاستعلام ينتظر اكتمال
-     * الاستخراج دون مهلة بث، فلا يعود "Empty response from ExYouTube" حتى لو
-     * استغرق الاستخراج وقتًا طويلًا (استخراج أولي بعد التثبيت أو شبكة بطيئة).
+     * الاستخراج، لذا يُستدعى دائمًا بمهلة في [fetch] حتى لا يحجز ما بعده.
      */
     private fun queryProvider(context: Context, data: String): String {
         return try {
-            val uri = Uri.parse("content://$EXYOUTUBE_AUTHORITY/?data=$data")
+            // appendQueryParameter encodes the base64 payload: a raw '+'
+            // would otherwise decode as a space and corrupt the request.
+            val uri = Uri.Builder()
+                .scheme("content")
+                .authority(EXYOUTUBE_AUTHORITY)
+                .appendQueryParameter("data", data)
+                .build()
             context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) {
                     cursor.getString(cursor.getColumnIndexOrThrow("result")).orEmpty()
@@ -64,7 +132,8 @@ class YtDlpClient(private val context: Context) {
 
     /**
      * مسار احتياطي للنسخ القديمة من ExYouTube التي لا توفر ContentProvider.
-     * يبقى نفس السلوك السابق (ordered broadcast) بنتيجة متزامنة.
+     * يبقى نفس السلوك السابق (ordered broadcast) بنتيجة متزامنة، مع مهلة
+     * حتى لا ينتظر المستدعي للأبد إن لم يرد أحد.
      */
     private fun broadcastFallback(context: Context, data: String, callback: (String) -> Unit) {
         val receiver = object : BroadcastReceiver() {
@@ -73,10 +142,19 @@ class YtDlpClient(private val context: Context) {
             }
         }
 
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("ytdlp://open?data=$data"))
+        val uri = Uri.Builder()
+            .scheme("ytdlp")
+            .authority("open")
+            .appendQueryParameter("data", data)
+            .build()
+        val intent = Intent(Intent.ACTION_VIEW, uri)
             .setPackage(EXYOUTUBE_PACKAGE)
             .setComponent(ComponentName(EXYOUTUBE_PACKAGE, EXYOUTUBE_RECEIVER))
 
+        mainHandler.postDelayed(
+            { callback("Error: ExYouTube did not respond") },
+            QUERY_TIMEOUT_SECONDS * 1000,
+        )
         runCatching {
             context.sendOrderedBroadcast(
                 intent,
@@ -88,7 +166,7 @@ class YtDlpClient(private val context: Context) {
                 null,
             )
         }.onFailure { error ->
-            callback("Error: ${error.message ?: error.javaClass.simpleName}")
+            callback("Error: " + (error.javaClass.simpleName))
         }
     }
 
@@ -96,7 +174,18 @@ class YtDlpClient(private val context: Context) {
         const val EXYOUTUBE_PACKAGE = "com.exyoutube.app"
         const val EXYOUTUBE_RECEIVER = "com.exyoutube.app.DeeplinkReceiver"
         const val EXYOUTUBE_AUTHORITY = "com.exyoutube.app.result"
-        val executor: ExecutorService by lazy { Executors.newSingleThreadExecutor() }
+        const val QUERY_TIMEOUT_SECONDS = 180L
+        const val PEER_PREFS = "vplyr_ytdlp_peer"
+        const val PEER_DIGEST_KEY = "signing_digest"
+
+        // Cached pool of daemon threads: a query thread stuck in IPC past its
+        // timeout must not block the next request, and must not keep the
+        // process alive. Shared for the app's lifetime; clients are cheap.
+        val executor: ExecutorService by lazy {
+            Executors.newCachedThreadPool { runnable ->
+                Thread(runnable, "vplyr-ytdlp").apply { isDaemon = true }
+            }
+        }
         val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
     }
 }
@@ -183,7 +272,7 @@ object YtDlpParser {
             ?.second
 
         require(detectedVideos.isNotEmpty()) {
-            "No video streams parsed from ExYouTube response: ${preview(text)}"
+            "No video streams parsed from ExYouTube response"
         }
 
         val options = detectedVideos.map { (description, videoUrl) ->
@@ -201,6 +290,10 @@ object YtDlpParser {
     private fun parseFormatLine(line: String): Pair<String, String>? {
         val urlMatch = URL_REGEX.find(line) ?: return null
         val url = urlMatch.value.trim()
+        // Returned stream URLs are played as-is, so only accept https on
+        // YouTube/GoogleVideo hosts — a compromised or impersonated peer
+        // must not be able to point the player at an arbitrary URL.
+        if (!isTrustedStreamUrl(url)) return null
         val description = line.substring(0, urlMatch.range.first)
             .replace(LEADING_NUMBER_REGEX, "")
             .trim()
@@ -227,8 +320,17 @@ object YtDlpParser {
                 "This YouTube video requires signing in, so ExYouTube could not return playable streams"
             message.isBlank() ->
                 "ExYouTube returned an error without details"
-            else -> message
+            // Peer error text can embed signed URLs; scrub before display.
+            else -> Redact.text(message).take(200)
         }
+    }
+
+    internal fun isTrustedStreamUrl(url: String): Boolean {
+        if (UrlShape.schemeOf(url) != "https") return false
+        val host = UrlShape.hostOf(url) ?: return false
+        return host == "googlevideo.com" || host.endsWith(".googlevideo.com") ||
+            host == "youtube.com" || host.endsWith(".youtube.com") ||
+            host == "youtu.be" || host.endsWith(".ytimg.com") || host == "ytimg.com"
     }
 
     private fun isVideoSectionHeader(line: String): Boolean {
@@ -279,14 +381,6 @@ object YtDlpParser {
             else -> "video"
         }
     }
-
-    private fun preview(text: String): String =
-        text.lines()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .take(6)
-            .joinToString(" | ")
-            .take(500)
 
     private fun parseAsciiOrArabicNumber(value: String): Int? {
         val normalized = value.map { char ->
