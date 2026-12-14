@@ -108,6 +108,8 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -1076,7 +1078,7 @@ private fun SettingsPage(vm: MainViewModel, s: MainUiState) {
         }
         Spacer(Modifier.height(10.dp))
         Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
-            Text("vplyr 2.2.5", color = t.sub.copy(alpha = 0.7f), fontSize = 11.sp)
+            Text("vplyr 2.2.6", color = t.sub.copy(alpha = 0.7f), fontSize = 11.sp)
         }
     }
 }
