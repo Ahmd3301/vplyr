@@ -91,6 +91,14 @@ object Dimens {
     val rowMinHeight = 48.dp
     val buttonRadius = 12.dp
     val headerTop = 14.dp
+    /** .shell/.hdr max-width */
+    val shellMaxWidth = 452.dp
+    /** .pill/.sbar border-radius (half of the 40dp height) */
+    val pillRadius = 20.dp
+    /** .sub-bar border-radius (half of the 34dp height) */
+    val tabBarRadius = 17.dp
+    /** .menu border-radius */
+    val menuRadius = 20.dp
 }
 
 val LocalTokens = staticCompositionLocalOf { NightTokens }
