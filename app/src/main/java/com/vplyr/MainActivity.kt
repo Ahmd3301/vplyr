@@ -255,6 +255,24 @@ class MainActivity : ComponentActivity() {
             uri.getQueryParameter("dl") == "1"
 
         if (uri.scheme == "vplyr" && uri.host == "open") {
+            // Bot Ostora watch links: vplyr://open?ostora=<id> carries no
+            // data blob; the app fetches episodes from the Ostora API using
+            // the Settings configuration and opens the player episode list.
+            val ostoraId = DeepLinkParser.parseOstoraId(uri.getQueryParameter("ostora"))
+            if (ostoraId != null) {
+                viewModel.loadPlaylist(
+                    listOf(
+                        com.vplyr.player.PlaylistItem(
+                            title = "الأسطورة",
+                            src = "",
+                            extractor = "ostora",
+                            pageUrl = ostoraId,
+                        ),
+                    ),
+                )
+                mainViewModel.enterPlayer()
+                return
+            }
             when (val result = DeepLinkParser.parse(uri.getQueryParameter("data"))) {
                 is DeepLinkResult.Success -> {
                     if (wantsDownload) {
