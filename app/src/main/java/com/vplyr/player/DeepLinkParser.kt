@@ -81,7 +81,7 @@ object DeepLinkParser {
     private const val MAX_FIELD_CHARS = 2048
 
     /** Extractors a deep link may name. Anything else is an explicit error. */
-    val KNOWN_EXTRACTORS = setOf("faselhd", "topcinema", "egydead", "krmzy", "majed")
+    val KNOWN_EXTRACTORS = setOf("faselhd", "topcinema", "egydead", "krmzy", "majed", "ostora")
 
     /**
      * Headers a deep link may never set: hop-by-hop/framing headers break the
@@ -173,8 +173,8 @@ object DeepLinkParser {
         }
         if (src.isNotBlank()) requireFetchableUrl(src, "src")
         if (pageUrl != null) {
-            // Majed pageUrls are bare numeric match ids, not URLs.
-            if (extractor == "majed" && pageUrl.all { it.isDigit() }) {
+            // Majed/Ostora pageUrls are bare numeric ids, not URLs.
+            if ((extractor == "majed" || extractor == "ostora") && pageUrl.all { it.isDigit() }) {
                 if (pageUrl.length > 32) throw IllegalArgumentException("Invalid pageUrl in deep link")
             } else {
                 requireFetchableUrl(pageUrl, "pageUrl")
@@ -297,6 +297,15 @@ object DeepLinkParser {
         if (host.all { it.isDigit() }) return true
         if (host.startsWith("0x") && host.drop(2).all { Character.digit(it, 16) >= 0 }) return true
         return false
+    }
+
+    /**
+     * Bot watch links redirect to vplyr://open?ostora=<id> (no data blob).
+     * Returns the validated numeric Ostora category id, or null.
+     */
+    fun parseOstoraId(raw: String?): String? {
+        val id = raw?.trim().orEmpty()
+        return if (id.isNotEmpty() && id.length <= 32 && id.all { it.isDigit() }) id else null
     }
 
     fun playlistItemToJson(item: PlaylistItem): JSONObject =
