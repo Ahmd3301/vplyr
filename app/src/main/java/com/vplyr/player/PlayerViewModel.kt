@@ -27,6 +27,7 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.datasource.DefaultHttpDataSource
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -59,6 +60,7 @@ import java.net.URL
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 
 enum class VideoScaleMode {
@@ -234,12 +236,24 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private var lastRequestedRef: SeriesRef? = null
     private var lastRequestedIndex: Int = 0
     private var extractionJob: Job? = null
+    private var directLoadJob: Job? = null
+    private var loadGeneration: Int = 0
+    // One in-flight challenge request, coalesced: concurrent callers await
+    // the same solve instead of orphaning each other's deferred. The failure
+    // counter is keyed by host, so a rotated URL cannot reset it.
+    private val challengeLock = Any()
     private var challengeDeferred: CompletableDeferred<Boolean>? = null
-    private var challengeFailUrl: String? = null
+    private var challengeFailHost: String? = null
     private var challengeFailCount: Int = 0
-    // Cache: manifest URL → ClearKey license URI whose JWK was already
-    // augmented with the manifest-declared kids (prevents re-fetching).
-    private val clearKeyManifestKidsCache = HashMap<String, String>()
+    // Cache: manifest URL (query stripped) → ClearKey license URI whose JWK
+    // was already augmented with the manifest-declared kids. Bounded LRU and
+    // only ever touched under its own monitor (IO and main both reach it).
+    // Values contain key material: never log this cache.
+    private val clearKeyManifestKidsCache =
+        object : LinkedHashMap<String, String>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>): Boolean =
+                size > 32
+        }
     private val manifestKidRegex = Regex("""cenc:default_KID\s*=\s*"([0-9A-Fa-f\-]+)"""")
 
     /** Wired by the UI layer to the hidden WebView (FaselHD decoder scripts). */
@@ -309,8 +323,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun loadPlaylist(items: List<PlaylistItem>) {
-        com.vplyr.download.OfflineCache.active = items.any { it.offlineKind != null }
+        // A new playlist supersedes any direct load still building items.
+        loadGeneration++
+        directLoadJob?.cancel()
+        directLoadJob = null
+        com.vplyr.download.OfflineCache.registerOfflineUris(
+            items.filter { it.offlineKind != null }.map { it.src },
+        )
         RequestHeadersStore.clear()
+        LiveStreamsStore.clear()
         items.forEach { RequestHeadersStore.put(it) }
         resetSeriesState()
         val extractorItem = items.firstOrNull { it.isExtractorItem() }
@@ -335,35 +356,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             if (it.live) LiveStreamsStore.markLive(it.src)
         }
         nextYoutubeRequestId()
+        val generation = ++loadGeneration
+        directLoadJob?.cancel()
 
-        val mediaItems = items.map { item ->
-            val media = parseMediaSource(item)
-            val builder = MediaItem.Builder()
-                .setUri(Uri.parse(media.uri))
-                .setMediaId(item.src)
-                .setMediaMetadata(
-                    androidx.media3.common.MediaMetadata.Builder()
-                        .setTitle(item.title)
-                        .build(),
-                )
-
-            val uriLower = media.uri.substringBefore('?').lowercase()
-            if (uriLower.endsWith(".mpd")) {
-                builder.setMimeType(MimeTypes.APPLICATION_MPD)
-            } else if (uriLower.endsWith(".m3u8") || media.uri.contains("playlist.m3u8")) {
-                builder.setMimeType(MimeTypes.APPLICATION_M3U8)
-            }
-
-            if (media.clearKey != null) {
-                builder.setDrmConfiguration(
-                    MediaItem.DrmConfiguration.Builder(C.CLEARKEY_UUID)
-                        .setLicenseUri(media.clearKey.licenseUri)
-                        .build(),
-                )
-            }
-
-            builder.build()
-        }
         _uiState.update {
             it.copy(
                 playlist = items,
@@ -385,10 +380,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 serversOpen = false,
             )
         }
-        viewModelScope.launch {
+        directLoadJob = viewModelScope.launch {
             // Media item building may fetch the manifest off the main thread
-            // (ClearKey kid augmentation below).
+            // (ClearKey kid augmentation below). If a newer playlist arrived
+            // meanwhile, this load must not overwrite it.
             val mediaItems = items.map { item -> withContext(Dispatchers.IO) { buildDirectMediaItem(item) } }
+            if (generation != loadGeneration) return@launch
             player.setMediaItems(mediaItems)
             player.prepare()
             player.playWhenReady = true
@@ -402,7 +399,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val media = parseMediaSource(item)
         val builder = MediaItem.Builder()
             .setUri(Uri.parse(media.uri))
-            .setMediaId(item.src)
+            // Clean URI only: item.src may carry a ###key:kid suffix.
+            .setMediaId(media.uri.substringBefore('?'))
             .setMediaMetadata(
                 androidx.media3.common.MediaMetadata.Builder()
                     .setTitle(item.title)
@@ -411,7 +409,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
         // A known extension wins; anything else (a playlist served as .css, for
         // example) is settled by asking the server what the body actually is.
+        // Probe with the same headers playback will send, custom ones too.
         val probeHeaders = buildMap {
+            putAll(item.headers)
             item.userAgent?.takeIf { it.isNotBlank() }?.let { put("User-Agent", it) }
             item.referer?.takeIf { it.isNotBlank() }?.let { put("Referer", it) }
         }
@@ -454,7 +454,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val lower = uri.substringBefore('?').lowercase()
         val isDash = lower.endsWith(".mpd") || lower.contains(".ism/")
         if (!isDash) return@withContext licenseUri
-        val cached = synchronized(clearKeyManifestKidsCache) { clearKeyManifestKidsCache[uri] }
+        val cacheKey = uri.substringBefore('?').substringBefore('#')
+        val cached = synchronized(clearKeyManifestKidsCache) { clearKeyManifestKidsCache[cacheKey] }
         if (cached != null) return@withContext cached
 
         val kidUrls = runCatching {
@@ -467,30 +468,61 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             val attempt = runCatching { mergeKidsIntoJwk(licenseUri, kidUrls) }.getOrNull()
             attempt ?: licenseUri
         }
-        synchronized(clearKeyManifestKidsCache) { clearKeyManifestKidsCache[uri] = merged }
+        synchronized(clearKeyManifestKidsCache) { clearKeyManifestKidsCache[cacheKey] = merged }
         merged
     }
 
     private fun fetchManifestKidUrls(uri: String, item: PlaylistItem): List<String> {
-        val conn = (URL(uri).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 4000
-            readTimeout = 5000
-            instanceFollowRedirects = true
-            item.userAgent?.takeIf { it.isNotBlank() }?.let { setRequestProperty("User-Agent", it) }
-            item.referer?.takeIf { it.isNotBlank() }?.let { setRequestProperty("Referer", it) }
-        }
-        try {
-            if (conn.responseCode !in 200..299) {
-                return emptyList()
+        // Manual redirects: never downgrade https, never forward the Referer
+        // (or any credential header) to a different host.
+        var current = uri.substringBefore("###")
+        var sendReferer = true
+        repeat(6) { hop ->
+            val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 4000
+                readTimeout = 5000
+                instanceFollowRedirects = false
+                item.userAgent?.takeIf { it.isNotBlank() }?.let { setRequestProperty("User-Agent", it) }
+                if (sendReferer) {
+                    item.referer?.takeIf { it.isNotBlank() }?.let { setRequestProperty("Referer", it) }
+                }
             }
-            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            return manifestKidRegex.findAll(body)
-                .mapNotNull { match -> kidBytesFromUuid(match.groupValues[1]) }
-                .distinct()
-                .toList()
-        } finally {
-            conn.disconnect()
+            try {
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val location = conn.getHeaderField("Location") ?: return emptyList()
+                    if (hop == 5) return emptyList()
+                    val next = try {
+                        java.net.URI(current).resolve(location).toString()
+                    } catch (e: Exception) {
+                        return emptyList()
+                    }
+                    if (UrlShape.isDowngrade(current, next)) return emptyList()
+                    if (UrlShape.isCrossHost(current, next)) sendReferer = false
+                    current = next
+                    return@repeat
+                }
+                if (code !in 200..299) return emptyList()
+                // Bounded read: a manifest is small; anything huge is not one.
+                val body = conn.inputStream.use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    val out = java.io.ByteArrayOutputStream()
+                    while (out.size() < 2 * 1024 * 1024) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        out.write(buffer, 0, read)
+                    }
+                    out.toString(Charsets.UTF_8.name())
+                }
+                return manifestKidRegex.findAll(body)
+                    .mapNotNull { match -> kidBytesFromUuid(match.groupValues[1]) }
+                    .distinct()
+                    .toList()
+            } finally {
+                conn.disconnect()
+            }
         }
+        return emptyList()
     }
 
     private fun kidBytesFromUuid(uuidish: String): String? {
@@ -609,7 +641,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                                 resolvingYoutube = false,
                                 isBuffering = false,
                                 extractionLoading = false,
-                                errorMessage = error.message ?: "Failed to parse YouTube playlist",
+                                errorMessage = Redact.text(error.message).ifBlank { "Failed to parse YouTube playlist" },
                         )
                     }
                 }
@@ -684,7 +716,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                             resolvingYoutube = false,
                             isBuffering = false,
                             extractionLoading = false,
-                            errorMessage = error.message ?: "Failed to resolve YouTube video",
+                            errorMessage = Redact.text(error.message).ifBlank { "Failed to resolve YouTube video" },
                         )
                     }
                 }
@@ -703,7 +735,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         showTransientBuffering()
         val videoItem = MediaItem.Builder()
             .setUri(option.videoUrl)
-            .setMediaId(option.videoUrl)
+            .setMediaId("youtube:$index:${option.label}")
             .setMediaMetadata(
                 androidx.media3.common.MediaMetadata.Builder()
                     .setTitle(title)
@@ -717,7 +749,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             val audioItem = MediaItem.Builder()
                 .setUri(option.audioUrl)
-                .setMediaId(option.audioUrl)
+                .setMediaId("youtube:$index:audio")
                 .build()
             val audioSource = sourceFactory.createMediaSource(audioItem)
             MergingMediaSource(true, videoSource, audioSource)
@@ -762,38 +794,29 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setError(message: String) {
         nextYoutubeRequestId()
-        _uiState.update { it.copy(errorMessage = message, hasValidPlaylist = false) }
+        _uiState.update { it.copy(errorMessage = Redact.text(message), hasValidPlaylist = false) }
     }
 
     /**
-     * Turns a PlaybackException into one line that carries everything needed to
-     * diagnose it from a screenshot: the Media3 error code, what the failing URI
-     * was classified as, the HTTP status when there is one, the deepest useful
-     * cause, the URI itself and the headers we sent with it.
+     * Turns a PlaybackException into a short, safe line: error code, stream
+     * classification, HTTP status and the failing host. Response bodies,
+     * signed query strings and header values (Cookie above all) never reach
+     * the screen or Logcat — screenshots of this error are how users report
+     * problems. Debug builds additionally get the redacted URL path and the
+     * cause class.
      */
     private fun extractDetailedErrorMessage(error: PlaybackException): String {
         val code = runCatching { error.errorCodeName }.getOrNull() ?: error.errorCode.toString()
         var current: Throwable? = error
-        var causeText: String? = null
+        var causeClass: String? = null
         var uri: String? = null
         var responseCode: Int? = null
-        var responseBody: String? = null
         while (current != null) {
-            if (current !== error) {
-                val msg = current.message
-                if (!msg.isNullOrBlank() &&
-                    msg != "Source error" &&
-                    !msg.startsWith("None of the available extractors") &&
-                    !msg.startsWith("Source error: None of the available extractors")
-                ) {
-                    causeText = current.javaClass.simpleName + ": " + msg
-                } else if (causeText == null) {
-                    causeText = current.javaClass.simpleName
-                }
+            if (current !== error && causeClass == null) {
+                causeClass = current.javaClass.simpleName
             }
             if (current is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
                 responseCode = current.responseCode
-                responseBody = current.responseBody?.toString(Charsets.UTF_8)?.takeIf { it.isNotBlank() }
             }
             if (current is androidx.media3.datasource.HttpDataSource.HttpDataSourceException && uri == null) {
                 uri = current.dataSpec.uri.toString()
@@ -803,17 +826,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
         val parts = mutableListOf<String>()
         parts += "[" + code + "]"
-        val subject = uri
-        if (subject != null) parts += StreamType.describe(subject)
+        if (uri != null) {
+            parts += StreamType.describe(uri)
+            parts += Redact.host(uri)
+        }
         if (responseCode != null) parts += "HTTP " + responseCode
-        parts += causeText ?: (error.message ?: "Playback error")
-        if (responseBody != null) parts += "body: " + responseBody.take(160)
-        if (subject != null) parts += "uri: " + subject.take(300)
-        val headers = subject?.let { runCatching { RequestHeadersStore.headersFor(it) }.getOrNull() }.orEmpty()
-        val interesting = listOf("User-Agent", "Referer", "Origin", "Cookie")
-            .mapNotNull { name -> headers.entries.firstOrNull { it.key.equals(name, true) }?.let { name + "=" + it.value.take(120) } }
-        if (interesting.isNotEmpty()) parts += interesting.joinToString(", ")
-
+        if (com.vplyr.BuildConfig.DEBUG) {
+            causeClass?.let { parts += it }
+            uri?.let { parts += Redact.url(it) }
+        }
         val line = parts.joinToString(" - ")
         runCatching { android.util.Log.e("VplyrPlayback", line) }
         return line
@@ -1055,7 +1076,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun resetSeriesState() {
         extractionJob?.cancel()
-        challengeFailUrl = null
+        synchronized(challengeLock) {
+            challengeDeferred?.complete(false)
+            challengeDeferred = null
+        }
+        challengeFailHost = null
         challengeFailCount = 0
         seriesExtractor = null
         seriesSiteClient = null
@@ -1087,6 +1112,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val referer: String = "",
         val drmKey: String = "",
         val drmKid: String = "",
+        /** "Name: value" lines for DownloadEngine.enqueue's extraHeaders. */
+        val extraHeaders: String = "",
     )
 
     /**
@@ -1105,6 +1132,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 referer = item.referer.orEmpty(),
                 drmKey = item.drmKey.orEmpty(),
                 drmKid = item.drmKid.orEmpty(),
+                extraHeaders = item.headers.entries.joinToString("\n") { (k, v) -> "$k: $v" },
             )
         }
         val pageUrl = item.pageUrl ?: item.series?.pageUrl ?: item.src.takeIf { it.isNotBlank() } ?: return null
@@ -1159,9 +1187,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         // A series can list dozens of seasons; the first few are what the sheet
         // shows, and the rest stay reachable from the site itself.
         descriptor.seasons.take(8).forEach { season ->
-            val episodes = runCatching {
+            val episodes = try {
                 withContext(Dispatchers.IO) { extractor.loadSeason(season, fetch) }
-            }.getOrDefault(emptyList())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emptyList()
+            }
             episodes.forEach { ep ->
                 out += EpisodeOption(
                     seasonNum = ep.seasonNum,
@@ -1222,11 +1254,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 headers: Map<String, String>,
             ): String? = jsExecutor?.fetchJsonViaBrowser(pageUrl, apiPath, headers)
         }
+        // Unknown extractor names are an explicit error, never a silent
+        // fall-through to TopCinema (which would fetch the page with the
+        // wrong site's logic). DeepLinkParser rejects them even earlier.
         return when {
             id.equals("faselhd", ignoreCase = true) -> FaselHdExtractor(js)
             id.equals("egydead", ignoreCase = true) -> EgyDeadExtractor(js)
             id.equals("krmzy", ignoreCase = true) -> KrmzyExtractor()
-            else -> TopCinemaExtractor()
+            id.equals("topcinema", ignoreCase = true) -> TopCinemaExtractor()
+            else -> throw IllegalArgumentException("Unknown extractor")
         }
     }
 
@@ -1244,11 +1280,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             e.message?.takeIf { it.isNotBlank() } ?: fallback
         }
-        val trace = extractor?.lastTrace().orEmpty()
+        // Clean message for the user; the extractor trace (which can carry
+        // signed URLs) only in debug builds, and redacted even then.
+        val clean = Redact.text(base)
+        if (!com.vplyr.BuildConfig.DEBUG) return clean
+        val trace = Redact.text(extractor?.lastTrace().orEmpty())
         return if (trace.isNotBlank()) {
-            "$base\n---- debug ----\n$trace"
+            "$clean\n---- debug ----\n$trace"
         } else {
-            "$base\n---- debug ----\n(no trace — failure was before resolveStream)"
+            "$clean\n---- debug ----\n(no trace — failure was before resolveStream)"
         }
     }
 
@@ -1260,7 +1300,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             player.pause()
         } catch (e: Exception) {
         }
-        val extractor = extractorFor(item.extractor)
+        val extractor = try {
+            extractorFor(item.extractor)
+        } catch (e: IllegalArgumentException) {
+            _uiState.update {
+                it.copy(extractionLoading = false, errorMessage = "Unknown extractor in link")
+            }
+            return
+        }
         seriesExtractor = extractor
         val client = SiteClient(getApplication(), extractor.id)
         seriesSiteClient = client
@@ -1302,7 +1349,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         extractionLoading = false,
                     )
                 }
-                challengeFailUrl = null
+                challengeFailHost = null
                 challengeFailCount = 0
                 showControls(resetTimer = true)
                 // Series link → show EVERY episode first and wait for the user
@@ -1311,6 +1358,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(playlistOpen = true) }
                 updateAutoHide()
                 onUserInteraction()
+            } catch (e: CancellationException) {
+                // Superseded by a newer load: write no state.
+                throw e
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -1356,13 +1406,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         extractionLoading = false,
                     )
                 }
-                challengeFailUrl = null
+                challengeFailHost = null
                 challengeFailCount = 0
                 onUserInteraction()
                 updateAutoHide()
                 // Season switch: refresh the cards and keep the episode list
                 // open for the user to pick from (no autoplay), same as a
                 // freshly-opened series link.
+            } catch (e: CancellationException) {
+                // Superseded by a newer load: write no state.
+                throw e
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -1415,6 +1468,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 val servers = if (refreshServers) {
                     try {
                         withContext(Dispatchers.IO) { extractor.listServers(ep, fetch) }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: ChallengeNeeded) {
                         throw e
                     } catch (e: ChallengeRecurred) {
@@ -1467,11 +1522,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         serversOpen = false,
                     )
                 }
-                challengeFailUrl = null
+                challengeFailHost = null
                 challengeFailCount = 0
                 updatePolling(true)
                 updateAutoHide()
                 onUserInteraction()
+            } catch (e: CancellationException) {
+                // Superseded by a newer load: write no state.
+                throw e
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -1601,11 +1659,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 updatePolling(true)
                 updateAutoHide()
                 onUserInteraction()
+            } catch (e: CancellationException) {
+                // Superseded by a newer load: write no state.
+                throw e
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
                         extractionLoading = false,
-                        errorMessage = "تعذّر تشغيل المباراة: ${e.message ?: "خطأ غير معروف"}",
+                        errorMessage = "تعذّر تشغيل المباراة: ${Redact.text(e.message).ifBlank { "خطأ غير معروف" }}",
                     )
                 }
             }
@@ -1616,7 +1677,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private fun buildMajedMediaItem(item: PlaylistItem): MediaItem {
         val builder = MediaItem.Builder()
             .setUri(Uri.parse(item.src))
-            .setMediaId(item.src)
+            .setMediaId(item.src.substringBefore("###").substringBefore('?'))
             .setMediaMetadata(
                 androidx.media3.common.MediaMetadata.Builder()
                     .setTitle(item.title)
@@ -1631,13 +1692,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private suspend fun buildStreamMediaItem(item: PlaylistItem): MediaItem {
         val builder = MediaItem.Builder()
             .setUri(Uri.parse(item.src))
-            .setMediaId(item.src)
+            .setMediaId(item.src.substringBefore("###").substringBefore('?'))
             .setMediaMetadata(
                 androidx.media3.common.MediaMetadata.Builder()
                     .setTitle(item.title)
                     .build(),
             )
+        // Probe with the same headers playback will send, custom ones too.
         val probeHeaders = buildMap {
+            putAll(item.headers)
             item.userAgent?.takeIf { it.isNotBlank() }?.let { put("User-Agent", it) }
             item.referer?.takeIf { it.isNotBlank() }?.let { put("Referer", it) }
         }
@@ -1657,37 +1720,67 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private suspend fun awaitChallengeClearance(url: String): Boolean {
-        // Loop guard: if the same URL keeps challenging after several manual
-        // solves, the device/network itself is rejected — stop looping and
-        // say so instead of spinning forever.
-        if (challengeFailUrl != url) {
-            challengeFailUrl = url
-            challengeFailCount = 0
+        // Coalesce: if a challenge is already being solved, await that same
+        // solve instead of replacing the deferred and orphaning the first
+        // caller until its timeout. The fetcher retries afterwards and will
+        // raise a fresh challenge if this host still needs one.
+        val existing = synchronized(challengeLock) { challengeDeferred }
+        if (existing != null) {
+            return try {
+                withTimeout(5 * 60 * 1000L) { existing.await() }
+            } catch (e: TimeoutCancellationException) {
+                false
+            }
         }
-        challengeFailCount++
-        if (challengeFailCount > 3) {
-            challengeFailUrl = null
-            challengeFailCount = 0
+        // Loop guard: if the same host keeps challenging after several manual
+        // solves, the device/network itself is rejected — stop looping and
+        // say so instead of spinning forever. Keyed by host, not the literal
+        // URL, so URL rotation cannot reset the counter.
+        val host = UrlShape.hostOf(url) ?: url
+        val deferred = synchronized(challengeLock) {
+            if (challengeFailHost != host) {
+                challengeFailHost = host
+                challengeFailCount = 0
+            }
+            challengeFailCount++
+            if (challengeFailCount > 3) {
+                challengeFailHost = null
+                challengeFailCount = 0
+                null
+            } else {
+                CompletableDeferred<Boolean>().also { challengeDeferred = it }
+            }
+        }
+        if (deferred == null) {
             _uiState.update { it.copy(challengeUrl = null) }
             throw IllegalStateException(
                 getApplication<Application>().getString(com.vplyr.R.string.challenge_giveup),
             )
         }
         _uiState.update { it.copy(challengeUrl = url) }
-        val deferred = CompletableDeferred<Boolean>()
-        challengeDeferred = deferred
         return try {
             withTimeout(5 * 60 * 1000L) { deferred.await() }
-        } catch (e: Exception) {
+        } catch (e: TimeoutCancellationException) {
             false
         } finally {
-            challengeDeferred = null
+            synchronized(challengeLock) {
+                if (challengeDeferred === deferred) challengeDeferred = null
+            }
+            // Unblock coalesced waiters if this owner was cancelled/timed out
+            // (no-op when the solve already completed it).
+            deferred.complete(false)
             _uiState.update { it.copy(challengeUrl = null) }
         }
     }
 
     fun onChallengeSolved(cookieHeader: String, pageHtml: String? = null) {
         val url = _uiState.value.challengeUrl ?: return
+        // Persist the solved session encrypted, unconditionally: download
+        // flows build their own SiteClient, so seriesSiteClient may be null
+        // and the old sync silently dropped the solve.
+        com.vplyr.extractor.CfSessionStore.saveFromCookieHeader(
+            getApplication(), url, cookieHeader, com.vplyr.extractor.ExtractorUa.ANDROID,
+        )
         seriesSiteClient?.syncCookiesFromHeader(url, cookieHeader)
         // Resume from the actually-loaded solved page instead of refetching
         // from zero (stored on the session-level SiteClient cache).
@@ -1698,13 +1791,19 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
         // A real solve resets the loop guard: later challenges on other URLs
         // start counting from zero instead of tripping on stale strikes.
-        challengeFailUrl = null
-        challengeFailCount = 0
-        challengeDeferred?.complete(true)
+        val deferred = synchronized(challengeLock) {
+            challengeFailHost = null
+            challengeFailCount = 0
+            challengeDeferred.also { challengeDeferred = null }
+        }
+        deferred?.complete(true)
     }
 
     fun onChallengeTimeout() {
-        challengeDeferred?.complete(false)
+        val deferred = synchronized(challengeLock) {
+            challengeDeferred.also { challengeDeferred = null }
+        }
+        deferred?.complete(false)
     }
 
     fun onUserInteraction() {
@@ -1783,7 +1882,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     @OptIn(UnstableApi::class)
-    private fun refreshQualityOptions() {
+    private fun refreshQualityOptions(attempt: Int = 0) {
         if (_uiState.value.qualityOptions.any { it.youtubeVideoUrl != null }) {
             return
         }
@@ -1857,10 +1956,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         if (heights.isEmpty()) {
-            // Track info may not be mapped yet on first render; retry after short delay
-            viewModelScope.launch {
-                kotlinx.coroutines.delay(1000)
-                refreshQualityOptions()
+            // Track info may not be mapped yet on first render; retry a few
+            // times, but never an unbounded chain spawned by every listener
+            // event, and only while the same item is still current.
+            if (attempt < MAX_QUALITY_RETRIES) {
+                val retryUri = uri
+                viewModelScope.launch {
+                    kotlinx.coroutines.delay(1000)
+                    val nowUri = player.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
+                    if (nowUri == retryUri) refreshQualityOptions(attempt + 1)
+                }
             }
             return
         }
@@ -2044,7 +2149,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         if (item.drmKey != null && item.drmKid != null && src.isNotBlank()) {
             return ParsedMediaSource(
                 uri = src.substringBefore("###").trim().ifBlank { src },
-                clearKey = ClearKeyConfig(licenseUri = clearKeyLicenseUri(item.drmKey, item.drmKid)),
+                clearKey = clearKeyLicenseUri(item.drmKey, item.drmKid)
+                    ?.let { ClearKeyConfig(licenseUri = it) },
             )
         }
         if (!src.contains("###")) {
@@ -2062,70 +2168,21 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
         return ParsedMediaSource(
             uri = cleanUri,
-            clearKey = ClearKeyConfig(licenseUri = clearKeyLicenseUri(key, kid)),
+            clearKey = clearKeyLicenseUri(key, kid)?.let { ClearKeyConfig(licenseUri = it) },
         )
     }
 
-    private fun clearKeyLicenseUri(key: String, kid: String): String {
-        val jwk = JSONObject()
-            .put(
-                "keys",
-                JSONArray().put(
-                    JSONObject()
-                        .put("kty", "oct")
-                        .put("k", toBase64UrlNoPadding(key))
-                        .put("kid", toBase64UrlNoPadding(kid)),
-                ),
-            )
-            .put("type", "temporary")
-            .toString()
-
+    /**
+     * License URI for a ClearKey pair, via the shared decode path in
+     * [com.vplyr.download.ClearKey] (same validation as downloads: hex or
+     * base64, exactly 16 bytes each, no silent truncation). Null when the
+     * material is invalid — the stream then plays without a DRM config and
+     * fails visibly instead of with a malformed license.
+     */
+    private fun clearKeyLicenseUri(key: String, kid: String): String? {
+        val jwk = com.vplyr.download.ClearKey.jwkJson(key, kid) ?: return null
         val encodedJwk = Base64.encodeToString(jwk.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
         return "$CLEARKEY_DATA_URI_PREFIX$encodedJwk"
-    }
-
-    /**
-     * ClearKey JWK material arrives in several shapes depending on the bot:
-     *  - Standard/URL-safe base64 (padded or not) — the canonical form.
-     *  - Hex (32 chars for a 16-byte AES key or content kid), optionally 0x-prefixed.
-     *  - Odd-length hex — some bots append a stray character; recover by keeping
-     *    the longest even-length hex prefix.
-     * Never throws: unrecognized input passes through unchanged so the CDM
-     * reports a license error gracefully instead of crashing playback.
-     */
-    private fun toBase64UrlNoPadding(value: String): String {
-        val trimmed = value.trim()
-
-        fun hexToBase64Url(hex: String): String? {
-            if (hex.length < 2 || hex.length % 2 != 0) return null
-            val bytes = ByteArray(hex.length / 2)
-            for (i in bytes.indices) {
-                val hi = Character.digit(hex[i * 2], 16)
-                val lo = Character.digit(hex[i * 2 + 1], 16)
-                if (hi < 0 || lo < 0) return null
-                bytes[i] = ((hi shl 4) or lo).toByte()
-            }
-            return Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
-        }
-
-        val hexCandidate = trimmed.removePrefix("0x").removePrefix("0X").lowercase()
-        val isHexish = hexCandidate.isNotEmpty() && hexCandidate.all { Character.digit(it, 16) >= 0 }
-        if (isHexish) {
-            hexToBase64Url(hexCandidate)?.let { return it }
-            hexToBase64Url(hexCandidate.dropLast(1))?.let { return it }
-        }
-
-        if (trimmed.length % 4 != 1) {
-            val padded = trimmed.replace('-', '+').replace('_', '/') +
-                "=".repeat((4 - trimmed.length % 4) % 4)
-            try {
-                val bytes = Base64.decode(padded, Base64.DEFAULT)
-                return Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
-            } catch (_: IllegalArgumentException) {
-            }
-        }
-
-        return trimmed
     }
 
     override fun onCleared() {
@@ -2133,6 +2190,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         autoHideJob?.cancel()
         transientBufferingJob?.cancel()
         extractionJob?.cancel()
+        directLoadJob?.cancel()
+        synchronized(challengeLock) {
+            challengeDeferred?.complete(false)
+            challengeDeferred = null
+        }
+        RequestHeadersStore.clear()
+        LiveStreamsStore.clear()
+        com.vplyr.download.OfflineCache.clearOfflineScope()
         player.removeListener(playerListener)
         player.release()
         try {
@@ -2149,5 +2214,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         const val MAX_BUFFER_MS = 120_000
         const val PLAYBACK_START_BUFFER_MS = 1_000
         const val REBUFFER_START_BUFFER_MS = 2_000
+        const val MAX_QUALITY_RETRIES = 5
     }
 }
