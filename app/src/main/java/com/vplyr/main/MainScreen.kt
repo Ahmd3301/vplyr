@@ -1,5 +1,7 @@
 package com.vplyr.main
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -47,6 +49,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -54,13 +57,18 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -129,15 +137,25 @@ fun MainScreen(vm: MainViewModel) {
     }
 }
 
+/** .surf from the reference: translucent surface, 1px border, soft shadow. */
+private fun Modifier.surf(t: Tokens, radius: Dp): Modifier = this
+    .shadow(8.dp, RoundedCornerShape(radius), ambientColor = t.sh, spotColor = t.sh)
+    .clip(RoundedCornerShape(radius))
+    .background(t.surf)
+    .border(1.dp, t.bd, RoundedCornerShape(radius))
+
 @Composable
 private fun MainContent(vm: MainViewModel, s: MainUiState) {
     val t = LocalTokens.current
     var headerHeight by remember { mutableStateOf(0.dp) }
+    var actsTop by remember { mutableStateOf(0.dp) }
+    var menuMounted by remember { mutableStateOf(false) }
+    LaunchedEffect(s.menuOpen) { if (s.menuOpen) menuMounted = true }
     val pagerState = rememberPagerState(initialPage = s.tab) { 3 }
 
     LaunchedEffect(s.tab) {
         if (!pagerState.isScrollInProgress && pagerState.currentPage != s.tab) {
-            pagerState.animateScrollToPage(s.tab)
+            pagerState.animateScrollToPage(s.tab, animationSpec = tween(360, easing = EaseSpring))
         }
     }
     LaunchedEffect(pagerState) {
@@ -146,7 +164,8 @@ private fun MainContent(vm: MainViewModel, s: MainUiState) {
         }
     }
 
-    Box(Modifier.fillMaxSize().background(t.bg)) {
+    Box(Modifier.fillMaxSize().background(t.bg), contentAlignment = Alignment.TopCenter) {
+      Box(Modifier.widthIn(max = Dimens.shellMaxWidth).fillMaxSize()) {
         Box(Modifier.fillMaxSize().padding(top = headerHeight)) {
             if (s.settingsOpen) {
                 SettingsPage(vm, s)
@@ -171,14 +190,15 @@ private fun MainContent(vm: MainViewModel, s: MainUiState) {
             s = s,
             pagerState = pagerState,
             onHeight = { headerHeight = it },
+            onActsTop = { actsTop = it },
         )
 
         s.message?.let { message ->
             MessagePill(message) { vm.clearMessage() }
         }
 
-        if (s.menuOpen) {
-            MenuOverlay(vm, s, topOffset = headerHeight + 4.dp)
+        if (menuMounted) {
+            MenuOverlay(vm, s, actsTop = actsTop, onExitFinished = { menuMounted = false })
         }
         if (s.confirmClearOpen) {
             ConfirmDialog(
@@ -186,6 +206,7 @@ private fun MainContent(vm: MainViewModel, s: MainUiState) {
                 onConfirm = { vm.confirmClearHistory() },
             )
         }
+      }
     }
 }
 
@@ -195,20 +216,26 @@ private fun Header(
     s: MainUiState,
     pagerState: PagerState,
     onHeight: (Dp) -> Unit,
+    onActsTop: (Dp) -> Unit,
 ) {
     val t = LocalTokens.current
     val density = LocalDensity.current
+    var columnHeight by remember { mutableStateOf(0.dp) }
     Box(Modifier.fillMaxWidth()) {
-        // Scrim: the design's four-stop vertical fade under the floating header.
+        // .hdr::before scrim: inset by --gap, height = header bottom + --gap,
+        // four-stop fade multiplied by the 66% mask fade. (Backdrop blur has
+        // no Compose equivalent; the translucent .surf fills approximate it.)
         Box(
             Modifier
                 .fillMaxWidth()
-                .height(if (s.settingsOpen) 78.dp else 120.dp)
+                .padding(horizontal = Dimens.gap)
+                .height(columnHeight + Dimens.gap)
                 .background(
                     Brush.verticalGradient(
                         0f to t.scrim.copy(alpha = 0.95f),
                         0.52f to t.scrim.copy(alpha = 0.85f),
-                        0.78f to t.scrim.copy(alpha = 0.45f),
+                        0.66f to t.scrim.copy(alpha = 0.64f),
+                        0.78f to t.scrim.copy(alpha = 0.29f),
                         1f to Color.Transparent,
                     ),
                 ),
@@ -217,13 +244,14 @@ private fun Header(
             Modifier
                 .fillMaxWidth()
                 .onGloballyPositioned { coords ->
-                    onHeight(with(density) { coords.size.height.toDp() })
+                    columnHeight = with(density) { coords.size.height.toDp() }
+                    onHeight(columnHeight)
                 }
                 .statusBarsPadding()
                 .padding(horizontal = Dimens.gap)
                 .padding(top = Dimens.headerTop),
         ) {
-            Stage(vm, s)
+            Stage(vm, s, onActsTop)
             if (!s.settingsOpen) {
                 Spacer(Modifier.height(Dimens.gap))
                 TabBar(vm, s, pagerState)
@@ -233,10 +261,19 @@ private fun Header(
 }
 
 @Composable
-private fun Stage(vm: MainViewModel, s: MainUiState) {
-    val morph by animateFloatAsState(
+private fun Stage(vm: MainViewModel, s: MainUiState, onActsTop: (Dp) -> Unit) {
+    // .top: opacity .22s, transform .26s var(--e); scale(.94) when search opens.
+    val topAnim by animateFloatAsState(
         targetValue = if (s.searchOpen) 1f else 0f,
-        animationSpec = tween(260, easing = EaseStandard),
+        animationSpec = tween(260, easing = EaseOutStrong),
+        label = "topMorph",
+    )
+    // .sbar: enter opacity .24s / transform .32s var(--e);
+    // exit opacity .2s / transform .26s var(--o).
+    val sbarAnim by animateFloatAsState(
+        targetValue = if (s.searchOpen) 1f else 0f,
+        animationSpec = if (s.searchOpen) tween(320, easing = EaseOutStrong)
+            else tween(260, easing = EaseStandard),
         label = "searchMorph",
     )
     Box(Modifier.fillMaxWidth().height(Dimens.pillHeight)) {
@@ -245,21 +282,22 @@ private fun Stage(vm: MainViewModel, s: MainUiState) {
                 .fillMaxWidth()
                 .height(Dimens.pillHeight)
                 .graphicsLayer {
-                    alpha = 1f - morph
-                    val k = 1f - 0.06f * morph
+                    alpha = 1f - topAnim
+                    val k = 1f - 0.06f * topAnim
                     scaleX = k
                     scaleY = k
                 },
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(Dimens.gap),
         ) {
             BrandPill(vm, s)
             if (!s.settingsOpen) {
-                ActionsPill(vm, s)
+                Spacer(Modifier.weight(1f))
+                ActionsPill(vm, s, onActsTop)
             }
         }
-        if (morph > 0.01f) {
-            SearchBar(vm, s, morph)
+        if (sbarAnim > 0.01f || s.searchOpen) {
+            SearchBar(vm, s, sbarAnim)
         }
     }
 }
@@ -271,9 +309,8 @@ private fun BrandPill(vm: MainViewModel, s: MainUiState) {
     Row(
         Modifier
             .height(Dimens.pillHeight)
-            .clip(RoundedCornerShape(12.dp))
-            .background(t.card)
-            .border(1.dp, t.bd, RoundedCornerShape(12.dp))
+            .animateContentSize(animationSpec = tween(300, easing = EaseSpring))
+            .surf(t, Dimens.pillRadius)
             .padding(3.dp)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -288,9 +325,9 @@ private fun BrandPill(vm: MainViewModel, s: MainUiState) {
             Modifier
                 .height(34.dp)
                 .widthIn(min = 34.dp)
-                .clip(RoundedCornerShape(8.dp))
+                .clip(if (back) CircleShape else RoundedCornerShape(16.dp))
                 .background(t.pill)
-                .padding(horizontal = if (back) 0.dp else 12.dp),
+                .padding(start = if (back) 0.dp else 12.dp, end = if (back) 0.dp else 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
@@ -314,20 +351,36 @@ private fun BrandPill(vm: MainViewModel, s: MainUiState) {
 }
 
 @Composable
-private fun ActionsPill(vm: MainViewModel, s: MainUiState) {
+private fun ActionsPill(vm: MainViewModel, s: MainUiState, onActsTop: (Dp) -> Unit) {
     val t = LocalTokens.current
+    val density = LocalDensity.current
+    // .acts.morph while the menu is open: opacity 0, scale(.92),
+    // transition opacity .2s / transform .24s var(--e) (from .pill).
+    val morph by animateFloatAsState(
+        targetValue = if (s.menuOpen) 1f else 0f,
+        animationSpec = tween(240, easing = EaseOutStrong),
+        label = "actsMorph",
+    )
     Row(
         Modifier
+            .width(74.dp)
             .height(Dimens.pillHeight)
-            .clip(RoundedCornerShape(12.dp))
-            .background(t.card)
-            .border(1.dp, t.bd, RoundedCornerShape(12.dp))
+            .onGloballyPositioned { coords ->
+                onActsTop(with(density) { coords.boundsInRoot().top.toDp() })
+            }
+            .graphicsLayer {
+                alpha = 1f - morph
+                val k = 1f - 0.08f * morph
+                scaleX = k
+                scaleY = k
+            }
+            .surf(t, Dimens.pillRadius)
             .padding(3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        CircleIconButton(Icons.Rounded.Search, "Search", enabled = !s.searchOpen) { vm.openSearch() }
-        CircleIconButton(Icons.Rounded.MoreVert, "More", enabled = !s.searchOpen) { vm.toggleMenu() }
+        CircleIconButton(Icons.Rounded.Search, "Search", enabled = !s.searchOpen && !s.menuOpen) { vm.openSearch() }
+        CircleIconButton(Icons.Rounded.MoreVert, "More", enabled = !s.searchOpen && !s.menuOpen) { vm.toggleMenu() }
     }
 }
 
@@ -335,31 +388,45 @@ private fun ActionsPill(vm: MainViewModel, s: MainUiState) {
 private fun SearchBar(vm: MainViewModel, s: MainUiState, morph: Float) {
     val t = LocalTokens.current
     val focus = LocalFocusManager.current
+    val focusRequester = remember { FocusRequester() }
+    var widthPx by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    LaunchedEffect(s.searchOpen) {
+        if (s.searchOpen) {
+            delay(80)
+            try { focusRequester.requestFocus() } catch (_: Exception) { }
+        }
+    }
     Row(
         Modifier
             .fillMaxWidth()
             .height(Dimens.pillHeight)
+            .onSizeChanged { widthPx = it.width }
             .graphicsLayer {
                 alpha = morph
                 scaleX = 0.72f + 0.28f * morph
                 scaleY = 0.88f + 0.12f * morph
-                transformOrigin = TransformOrigin(1f, 0.5f)
+                // transform-origin: calc(100% - 54px) center
+                val originX = if (widthPx > 0) {
+                    1f - with(density) { 54.dp.toPx() } / widthPx
+                } else 1f
+                transformOrigin = TransformOrigin(originX.coerceIn(0f, 1f), 0.5f)
             }
-            .clip(RoundedCornerShape(12.dp))
-            .background(t.card)
-            .border(1.dp, t.bd, RoundedCornerShape(12.dp))
-            .padding(horizontal = 12.dp),
+            .surf(t, Dimens.pillRadius)
+            .padding(3.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Icon(Icons.Rounded.Search, null, tint = t.sub, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(8.dp))
+        Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+            Icon(Icons.Rounded.Search, null, tint = t.sub, modifier = Modifier.size(18.dp))
+        }
         BasicTextField(
             value = s.searchQuery,
             onValueChange = { vm.setSearchQuery(it) },
             singleLine = true,
             textStyle = TextStyle(color = t.tx, fontSize = 15.sp),
             cursorBrush = SolidColor(t.p1),
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).focusRequester(focusRequester),
             decorationBox = { inner ->
                 Box(contentAlignment = Alignment.CenterStart) {
                     if (s.searchQuery.isEmpty()) {
@@ -386,15 +453,23 @@ private fun CircleIconButton(
     val t = LocalTokens.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val bg by animateColorAsState(
+        targetValue = if (pressed) t.pill else Color.Transparent,
+        animationSpec = tween(180), label = "cbtnBg",
+    )
+    val fg by animateColorAsState(
+        targetValue = if (pressed) t.p1 else t.sub,
+        animationSpec = tween(180), label = "cbtnFg",
+    )
     Box(
         Modifier
             .size(32.dp)
             .clip(CircleShape)
-            .background(if (pressed) t.pill else Color.Transparent)
+            .background(bg)
             .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, label, tint = if (pressed) t.p1 else t.sub, modifier = Modifier.size(18.dp))
+        Icon(icon, label, tint = fg, modifier = Modifier.size(18.dp))
     }
 }
 
@@ -409,9 +484,7 @@ private fun TabBar(vm: MainViewModel, s: MainUiState, pagerState: PagerState) {
         Modifier
             .fillMaxWidth()
             .height(Dimens.tabBarHeight)
-            .clip(RoundedCornerShape(12.dp))
-            .background(t.card)
-            .border(1.dp, t.bd, RoundedCornerShape(12.dp)),
+            .surf(t, Dimens.tabBarRadius),
     ) {
         // Sliding indicator. The pager position is read inside the draw phase
         // only, so a swipe moves the pill without recomposing the screen on
@@ -445,12 +518,13 @@ private fun TabBar(vm: MainViewModel, s: MainUiState, pagerState: PagerState) {
                         transformOrigin = TransformOrigin(0f, 0.5f)
                     }
                     .clip(RoundedCornerShape(14.dp))
-                    .background(t.p1),
+                    .background(t.pill),
             )
         }
         Row(
-            Modifier.fillMaxSize().padding(horizontal = 3.dp),
+            Modifier.fillMaxSize().padding(horizontal = 3.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             labels.forEachIndexed { index, label ->
                 val active = s.tab == index
@@ -470,9 +544,13 @@ private fun TabBar(vm: MainViewModel, s: MainUiState, pagerState: PagerState) {
                         },
                     contentAlignment = Alignment.Center,
                 ) {
+                    val labelColor by animateColorAsState(
+                        targetValue = if (active) t.p1 else t.tab,
+                        animationSpec = tween(180), label = "tabColor",
+                    )
                     Text(
                         text = label,
-                        color = if (active) t.bg else t.tab,
+                        color = labelColor,
                         fontSize = 12.5.sp,
                         fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                     )
@@ -946,7 +1024,7 @@ private fun SettingsPage(vm: MainViewModel, s: MainUiState) {
         }
         Spacer(Modifier.height(10.dp))
         Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
-            Text("vplyr 2.1.0", color = t.sub.copy(alpha = 0.7f), fontSize = 11.sp)
+            Text("vplyr 2.2.3", color = t.sub.copy(alpha = 0.7f), fontSize = 11.sp)
         }
     }
 }
@@ -1170,68 +1248,149 @@ private fun ProgressTrack(progress: Float) {
 }
 
 @Composable
-private fun MenuOverlay(vm: MainViewModel, s: MainUiState, topOffset: Dp) {
+private fun MenuOverlay(
+    vm: MainViewModel,
+    s: MainUiState,
+    actsTop: Dp,
+    onExitFinished: () -> Unit,
+) {
     val t = LocalTokens.current
-    var shown by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { shown = true }
+    val density = LocalDensity.current
+    var menuWidthPx by remember { mutableIntStateOf(0) }
+    var menuHeightPx by remember { mutableIntStateOf(0) }
+    // Enter: transform .32s var(--sp), opacity .2s, from the actions pill's
+    // own size (74x40) at transform-origin top right, positioned so the
+    // menu's top-right corner sits on the pill's top-right corner.
+    // Exit: transform .22s var(--o), opacity .16s, back into the pill.
     val anim by animateFloatAsState(
-        targetValue = if (shown) 1f else 0f,
-        animationSpec = tween(320, easing = EaseSpring),
-        label = "menu",
+        targetValue = if (s.menuOpen) 1f else 0f,
+        animationSpec = if (s.menuOpen) tween(320, easing = EaseSpring)
+            else tween(220, easing = EaseStandard),
+        label = "menuTransform",
     )
+    val alpha by animateFloatAsState(
+        targetValue = if (s.menuOpen) 1f else 0f,
+        animationSpec = tween(if (s.menuOpen) 200 else 160),
+        label = "menuAlpha",
+    )
+    val bgAlpha by animateFloatAsState(
+        targetValue = if (s.menuOpen) 1f else 0f,
+        animationSpec = tween(220),
+        label = "menuBg",
+    )
+    LaunchedEffect(s.menuOpen, anim) {
+        if (!s.menuOpen && anim == 0f) onExitFinished()
+    }
     Box(Modifier.fillMaxSize()) {
         Box(
             Modifier
                 .fillMaxSize()
-                .background(t.bgDim)
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                .background(t.bgDim.copy(alpha = t.bgDim.alpha * bgAlpha))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    enabled = s.menuOpen,
+                ) {
                     vm.closeMenu()
                 },
         )
         Column(
             Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = topOffset, end = Dimens.gap)
-                .width(180.dp)
+                .padding(top = actsTop, end = Dimens.gap)
+                .onSizeChanged { menuWidthPx = it.width; menuHeightPx = it.height }
                 .graphicsLayer {
-                    alpha = anim
-                    scaleX = 0.9f + 0.1f * anim
-                    scaleY = 0.9f + 0.1f * anim
+                    this.alpha = alpha
+                    val startX = if (menuWidthPx > 0) {
+                        with(density) { 74.dp.toPx() } / menuWidthPx
+                    } else 0.45f
+                    val startY = if (menuHeightPx > 0) {
+                        with(density) { 40.dp.toPx() } / menuHeightPx
+                    } else 0.3f
+                    scaleX = startX + (1f - startX) * anim
+                    scaleY = startY + (1f - startY) * anim
                     transformOrigin = TransformOrigin(1f, 0f)
                 }
-                .clip(RoundedCornerShape(12.dp))
-                .background(t.card)
-                .border(1.dp, t.bd, RoundedCornerShape(12.dp)),
+                .surf(t, Dimens.menuRadius),
         ) {
             MenuItem(
                 icon = if (s.day) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
                 label = if (s.day) "Night Mode" else "Day Mode",
+                index = 0,
+                entered = s.menuOpen,
             ) { vm.toggleDay() }
             Box(Modifier.fillMaxWidth().height(Dimens.gap).background(t.gapBg))
-            MenuItem(Icons.Rounded.Settings, "Settings") { vm.openSettings() }
-            MenuItem(Icons.Rounded.DeleteSweep, "Clear History", danger = true) { vm.askClearHistory() }
+            MenuItem(Icons.Rounded.Settings, "Settings", index = 2, entered = s.menuOpen) {
+                vm.openSettings()
+            }
+            MenuItem(
+                Icons.Rounded.DeleteSweep, "Clear History",
+                danger = true, index = 3, entered = s.menuOpen,
+            ) { vm.askClearHistory() }
         }
     }
 }
 
 @Composable
-private fun MenuItem(icon: ImageVector, label: String, danger: Boolean = false, onClick: () -> Unit) {
+private fun MenuItem(
+    icon: ImageVector,
+    label: String,
+    danger: Boolean = false,
+    index: Int = 0,
+    entered: Boolean = true,
+    onClick: () -> Unit,
+) {
     val t = LocalTokens.current
+    val density = LocalDensity.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    // .mitem stagger: delay calc(var(--i)*30ms + 40ms), opacity .2s,
+    // transform .26s var(--e) from translateY(-6px) scale(.97).
+    val itemAnim by animateFloatAsState(
+        targetValue = if (entered) 1f else 0f,
+        animationSpec = if (entered) {
+            tween(260, delayMillis = index * 30 + 40, easing = EaseOutStrong)
+        } else {
+            tween(140, easing = EaseStandard)
+        },
+        label = "menuItem",
+    )
+    val bg by animateColorAsState(
+        targetValue = if (pressed) t.pill else Color.Transparent,
+        animationSpec = tween(180), label = "mitemBg",
+    )
+    val fg by animateColorAsState(
+        targetValue = when {
+            danger -> t.err
+            pressed -> t.p1
+            else -> t.tab
+        },
+        animationSpec = tween(180), label = "mitemFg",
+    )
     Row(
         Modifier
             .fillMaxWidth()
-            .background(if (pressed) t.pill else Color.Transparent)
+            .graphicsLayer {
+                alpha = itemAnim
+                translationY = with(density) { (-6).dp.toPx() } * (1f - itemAnim)
+                val k = 0.97f + 0.03f * itemAnim
+                scaleX = k
+                scaleY = k
+            }
+            .background(bg)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, null, tint = if (danger) t.err else t.sub, modifier = Modifier.size(20.dp))
+        Icon(
+            icon, null,
+            tint = if (danger) t.err else if (pressed) t.p1 else t.sub,
+            modifier = Modifier.size(20.dp),
+        )
         Spacer(Modifier.width(10.dp))
         Text(
             label,
-            color = if (danger) t.err else t.tab,
+            color = fg,
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
