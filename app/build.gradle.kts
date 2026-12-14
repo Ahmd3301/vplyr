@@ -14,8 +14,8 @@ android {
         applicationId = "com.vplyr"
         minSdk = 26
         targetSdk = 35
-        versionCode = 27
-        versionName = "2.2.4"
+        versionCode = 28
+        versionName = "2.2.5"
     }
 
     // Release key lives outside the project. The password is read from a file
@@ -91,6 +91,7 @@ dependencies {
     implementation(libs.media3.effect)
 
     implementation(libs.okhttp)
+    implementation(libs.haze)
     implementation("androidx.dynamicanimation:dynamicanimation:1.0.0")
 
     testImplementation(libs.junit)

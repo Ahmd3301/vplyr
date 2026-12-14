@@ -111,6 +111,11 @@ import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.hazeSource
 import com.vplyr.download.DownloadStatus
 import com.vplyr.download.DownloadTask
 import com.vplyr.history.HistoryEntry
@@ -140,11 +145,28 @@ fun MainScreen(vm: MainViewModel) {
 }
 
 /** .surf from the reference: translucent surface, 1px border, soft shadow. */
-private fun Modifier.surf(t: Tokens, radius: Dp): Modifier = this
-    .shadow(8.dp, RoundedCornerShape(radius), ambientColor = t.sh, spotColor = t.sh)
-    .clip(RoundedCornerShape(radius))
-    .background(t.surf)
-    .border(1.dp, t.bd, RoundedCornerShape(radius))
+private fun Modifier.surf(t: Tokens, radius: Dp, hazeState: HazeState? = null): Modifier {
+    val shape = RoundedCornerShape(radius)
+    var m = this.shadow(8.dp, shape, ambientColor = t.sh, spotColor = t.sh).clip(shape)
+    m = if (hazeState != null) {
+        // .hdr .surf { backdrop-filter: blur(18px) } over --surf tint.
+        // Haze 1.4 has no saturation control; tint/noise match the reference
+        // (noise 0). Below Android 12 Haze draws the fallback tint scrim.
+        m.hazeEffect(
+            state = hazeState,
+            style = HazeStyle(
+                backgroundColor = t.bg,
+                tints = listOf(HazeTint(t.surf)),
+                blurRadius = 18.dp,
+                noiseFactor = 0f,
+                fallbackTint = HazeTint(t.surf),
+            ),
+        )
+    } else {
+        m.background(t.surf)
+    }
+    return m.border(1.dp, t.bd, shape)
+}
 
 @Composable
 private fun MainContent(vm: MainViewModel, s: MainUiState) {
@@ -152,6 +174,7 @@ private fun MainContent(vm: MainViewModel, s: MainUiState) {
     var headerHeight by remember { mutableStateOf(0.dp) }
     var actsTop by remember { mutableStateOf(0.dp) }
     var menuMounted by remember { mutableStateOf(false) }
+    val hazeState = remember { HazeState() }
     LaunchedEffect(s.menuOpen) { if (s.menuOpen) menuMounted = true }
     val pagerState = rememberPagerState(initialPage = s.tab) { 3 }
 
@@ -168,7 +191,7 @@ private fun MainContent(vm: MainViewModel, s: MainUiState) {
 
     Box(Modifier.fillMaxSize().background(t.bg), contentAlignment = Alignment.TopCenter) {
       Box(Modifier.widthIn(max = Dimens.shellMaxWidth).fillMaxSize()) {
-        Box(Modifier.fillMaxSize().padding(top = headerHeight)) {
+        Box(Modifier.fillMaxSize().padding(top = headerHeight).hazeSource(hazeState)) {
             if (s.settingsOpen) {
                 SettingsPage(vm, s)
             } else {
@@ -191,6 +214,7 @@ private fun MainContent(vm: MainViewModel, s: MainUiState) {
             vm = vm,
             s = s,
             pagerState = pagerState,
+            hazeState = hazeState,
             onHeight = { headerHeight = it },
             onActsTop = { actsTop = it },
         )
@@ -200,7 +224,7 @@ private fun MainContent(vm: MainViewModel, s: MainUiState) {
         }
 
         if (menuMounted) {
-            MenuOverlay(vm, s, actsTop = actsTop, onExitFinished = { menuMounted = false })
+            MenuOverlay(vm, s, actsTop = actsTop, hazeState = hazeState, onExitFinished = { menuMounted = false })
         }
         if (s.confirmClearOpen) {
             ConfirmDialog(
@@ -217,6 +241,7 @@ private fun Header(
     vm: MainViewModel,
     s: MainUiState,
     pagerState: PagerState,
+    hazeState: HazeState,
     onHeight: (Dp) -> Unit,
     onActsTop: (Dp) -> Unit,
 ) {
@@ -224,23 +249,46 @@ private fun Header(
     val density = LocalDensity.current
     var columnHeight by remember { mutableStateOf(0.dp) }
     Box(Modifier.fillMaxWidth()) {
-        // .hdr::before scrim: inset by --gap, height = header bottom + --gap,
-        // four-stop fade multiplied by the 66% mask fade. (Backdrop blur has
-        // no Compose equivalent; the translucent .surf fills approximate it.)
+        // .hdr::before scrim, exact reference values:
+        // backdrop-filter: saturate(140%) blur(10px);
+        // background: linear-gradient(rgba(--sc,.95) 0%, .85 52%, .45 78%, 0 100%);
+        // mask-image: linear-gradient(#000 66%, transparent 100%).
+        // Haze 1.4 cannot saturate (no color-filter API); blur, gradient tint
+        // and mask match exactly, noise 0. Fallback tint keeps the scrim
+        // readable below Android 12.
         Box(
             Modifier
                 .fillMaxWidth()
                 .padding(horizontal = Dimens.gap)
                 .height(columnHeight + Dimens.gap)
-                .background(
-                    Brush.verticalGradient(
-                        0f to t.scrim.copy(alpha = 0.95f),
-                        0.52f to t.scrim.copy(alpha = 0.85f),
-                        0.66f to t.scrim.copy(alpha = 0.64f),
-                        0.78f to t.scrim.copy(alpha = 0.29f),
+                .hazeEffect(state = hazeState) {
+                    blurRadius = 10.dp
+                    noiseFactor = 0f
+                    backgroundColor = t.bg
+                    tints = listOf(
+                        HazeTint(
+                            Brush.verticalGradient(
+                                0f to t.scrim.copy(alpha = 0.95f),
+                                0.52f to t.scrim.copy(alpha = 0.85f),
+                                0.78f to t.scrim.copy(alpha = 0.45f),
+                                1f to Color.Transparent,
+                            ),
+                        ),
+                    )
+                    fallbackTint = HazeTint(
+                        Brush.verticalGradient(
+                            0f to t.scrim.copy(alpha = 0.95f),
+                            0.52f to t.scrim.copy(alpha = 0.85f),
+                            0.78f to t.scrim.copy(alpha = 0.45f),
+                            1f to Color.Transparent,
+                        ),
+                    )
+                    mask = Brush.verticalGradient(
+                        0f to Color.Black,
+                        0.66f to Color.Black,
                         1f to Color.Transparent,
-                    ),
-                ),
+                    )
+                },
         )
         Column(
             Modifier
@@ -253,17 +301,17 @@ private fun Header(
                 .padding(horizontal = Dimens.gap)
                 .padding(top = Dimens.headerTop),
         ) {
-            Stage(vm, s, onActsTop)
+            Stage(vm, s, onActsTop, hazeState)
             if (!s.settingsOpen) {
                 Spacer(Modifier.height(Dimens.gap))
-                TabBar(vm, s, pagerState)
+                TabBar(vm, s, pagerState, hazeState)
             }
         }
     }
 }
 
 @Composable
-private fun Stage(vm: MainViewModel, s: MainUiState, onActsTop: (Dp) -> Unit) {
+private fun Stage(vm: MainViewModel, s: MainUiState, onActsTop: (Dp) -> Unit, hazeState: HazeState) {
     // .top: opacity .22s, transform .26s var(--e); scale(.94) when search opens.
     val topAnim by animateFloatAsState(
         targetValue = if (s.searchOpen) 1f else 0f,
@@ -292,27 +340,27 @@ private fun Stage(vm: MainViewModel, s: MainUiState, onActsTop: (Dp) -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Dimens.gap),
         ) {
-            BrandPill(vm, s)
+            BrandPill(vm, s, hazeState)
             if (!s.settingsOpen) {
                 Spacer(Modifier.weight(1f))
-                ActionsPill(vm, s, onActsTop)
+                ActionsPill(vm, s, onActsTop, hazeState)
             }
         }
         if (sbarAnim > 0.01f || s.searchOpen) {
-            SearchBar(vm, s, sbarAnim)
+            SearchBar(vm, s, sbarAnim, hazeState)
         }
     }
 }
 
 @Composable
-private fun BrandPill(vm: MainViewModel, s: MainUiState) {
+private fun BrandPill(vm: MainViewModel, s: MainUiState, hazeState: HazeState) {
     val t = LocalTokens.current
     val back = s.settingsOpen
     Row(
         Modifier
             .height(Dimens.pillHeight)
             .animateContentSize(animationSpec = tween(300, easing = EaseSpring))
-            .surf(t, Dimens.pillRadius)
+            .surf(t, Dimens.pillRadius, hazeState)
             .padding(3.dp)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -353,7 +401,7 @@ private fun BrandPill(vm: MainViewModel, s: MainUiState) {
 }
 
 @Composable
-private fun ActionsPill(vm: MainViewModel, s: MainUiState, onActsTop: (Dp) -> Unit) {
+private fun ActionsPill(vm: MainViewModel, s: MainUiState, onActsTop: (Dp) -> Unit, hazeState: HazeState) {
     val t = LocalTokens.current
     val density = LocalDensity.current
     // .acts.morph while the menu is open: opacity 0, scale(.92),
@@ -376,7 +424,7 @@ private fun ActionsPill(vm: MainViewModel, s: MainUiState, onActsTop: (Dp) -> Un
                 scaleX = k
                 scaleY = k
             }
-            .surf(t, Dimens.pillRadius)
+            .surf(t, Dimens.pillRadius, hazeState)
             .padding(3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -387,7 +435,7 @@ private fun ActionsPill(vm: MainViewModel, s: MainUiState, onActsTop: (Dp) -> Un
 }
 
 @Composable
-private fun SearchBar(vm: MainViewModel, s: MainUiState, morph: Float) {
+private fun SearchBar(vm: MainViewModel, s: MainUiState, morph: Float, hazeState: HazeState) {
     val t = LocalTokens.current
     val focus = LocalFocusManager.current
     val focusRequester = remember { FocusRequester() }
@@ -414,7 +462,7 @@ private fun SearchBar(vm: MainViewModel, s: MainUiState, morph: Float) {
                 } else 1f
                 transformOrigin = TransformOrigin(originX.coerceIn(0f, 1f), 0.5f)
             }
-            .surf(t, Dimens.pillRadius)
+            .surf(t, Dimens.pillRadius, hazeState)
             .padding(3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -476,7 +524,7 @@ private fun CircleIconButton(
 }
 
 @Composable
-private fun TabBar(vm: MainViewModel, s: MainUiState, pagerState: PagerState) {
+private fun TabBar(vm: MainViewModel, s: MainUiState, pagerState: PagerState, hazeState: HazeState) {
     val t = LocalTokens.current
     val density = LocalDensity.current
     val labels = listOf("Stream", "History", "Download")
@@ -486,7 +534,7 @@ private fun TabBar(vm: MainViewModel, s: MainUiState, pagerState: PagerState) {
         Modifier
             .fillMaxWidth()
             .height(Dimens.tabBarHeight)
-            .surf(t, Dimens.tabBarRadius),
+            .surf(t, Dimens.tabBarRadius, hazeState),
     ) {
         // Sliding indicator. The pager position is read inside the draw phase
         // only, so a swipe moves the pill without recomposing the screen on
@@ -1028,7 +1076,7 @@ private fun SettingsPage(vm: MainViewModel, s: MainUiState) {
         }
         Spacer(Modifier.height(10.dp))
         Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
-            Text("vplyr 2.2.4", color = t.sub.copy(alpha = 0.7f), fontSize = 11.sp)
+            Text("vplyr 2.2.5", color = t.sub.copy(alpha = 0.7f), fontSize = 11.sp)
         }
     }
 }
@@ -1326,6 +1374,7 @@ private fun MenuOverlay(
     vm: MainViewModel,
     s: MainUiState,
     actsTop: Dp,
+    hazeState: HazeState,
     onExitFinished: () -> Unit,
 ) {
     val t = LocalTokens.current
@@ -1385,7 +1434,7 @@ private fun MenuOverlay(
                     scaleY = startY + (1f - startY) * anim
                     transformOrigin = TransformOrigin(1f, 0f)
                 }
-                .surf(t, Dimens.menuRadius),
+                .surf(t, Dimens.menuRadius, hazeState),
         ) {
             MenuItem(
                 icon = if (s.day) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
