@@ -67,3 +67,28 @@ class EgyDeadExtractorTest {
         )
     }
 }
+
+class EgyDeadExtractorFixesTest {
+
+    private val ext = EgyDeadExtractor()
+
+    @org.junit.Test
+    fun parseEpisodeRefs_unnumberedEpisodesKept() {
+        val html = "<div class=\"EpsList\"><ul>" +
+            "<li><a href=\"https://egydead.example/episode/show-episode-2/\" title=\"الحلقة 2\">الحلقة 2</a></li>" +
+            "<li><a href=\"https://egydead.example/episode/show-special/\">حلقة خاصة</a></li>" +
+            "</ul></div>"
+        val refs = ext.parseEpisodeRefs(html, "https://egydead.example/season/show/")
+        org.junit.Assert.assertEquals(2, refs.size)
+        org.junit.Assert.assertEquals(2, refs[0].first)
+        org.junit.Assert.assertEquals(null, refs[1].first)
+    }
+
+    @org.junit.Test
+    fun absUrl_rejectsNonHttpScheme() {
+        org.junit.Assert.assertEquals(
+            null,
+            ext.absUrl("file:///etc/passwd", "https://egydead.example/e/1"),
+        )
+    }
+}
