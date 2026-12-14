@@ -1,5 +1,6 @@
 package com.vplyr.extractor
 
+import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 
 /** Specific, diagnosable EgyDead resolution failures (instead of one null). */
@@ -23,6 +24,11 @@ sealed class EgyDeadFailure(message: String, val arabic: String) : Exception(mes
     class AllServersFailed(details: String) : EgyDeadFailure(
         "all servers failed:\n$details",
         "السيرفر غير متاح — فشلت كل السيرفرات.",
+    )
+
+    class SelectedServerMissing : EgyDeadFailure(
+        "selected server id not on this episode",
+        "السيرفر المختار غير موجود في هذه الحلقة.",
     )
 
     class SelectedServerFailed(label: String, details: String) : EgyDeadFailure(
@@ -62,7 +68,7 @@ class EgyDeadExtractor(
     private var uniErr: String? = null
 
     override fun lastTrace(): String {
-        val s = traceSb.toString()
+        val s = synchronized(traceSb) { traceSb.toString() }
         if (s.length <= 6000) return s
         // Keep the first two lines (resolve URL + UA/mode): they identify the
         // attempt even when the tail is truncated.
@@ -71,15 +77,12 @@ class EgyDeadExtractor(
     }
 
     private fun t(s: String) {
-        traceSb.append(s).append('\n')
-        try {
-            // Mirror to Logcat: the tester drives the app via adb, so
-            // `adb logcat -s EgyDead` shows the same trace as the screen.
-            android.util.Log.d("EgyDead", s.take(1000))
-        } catch (e: Exception) {
-            // JVM unit tests: android.util.Log is a stub there.
-        }
+        synchronized(traceSb) { traceSb.append(s).append('\n') }
+        // Debug builds only (audit 28): traces must not reach release Logcat.
+        ExtractorKit.debugLog("EgyDead", s)
     }
+
+    private fun clearTrace() = synchronized(traceSb) { traceSb.clear() }
 
     private fun logFetch(tag: String, fetch: Fetcher) {
         val i = fetch.lastFetch
@@ -88,14 +91,11 @@ class EgyDeadExtractor(
                 " browser=" + (i?.viaBrowser?.toString() ?: "?") +
                 " len=" + (i?.length?.toString() ?: "?") +
                 " challengeSeen=" + fetch.lastNeededSolve +
-                " final=..." + (i?.finalUrl ?: "?").takeLast(60),
+                " final=" + ExtractorKit.redactUrl(i?.finalUrl),
         )
     }
 
-    private fun shortErr(e: Exception): String {
-        val m = (e.message ?: e.javaClass.simpleName).replace(Regex("\\s+"), " ").trim()
-        return (e.javaClass.simpleName + ": " + m).take(140)
-    }
+    private fun shortErr(e: Exception): String = ExtractorKit.shortErr(e)
 
     private fun navHeaders(referer: String): Map<String, String> = mapOf(
         "User-Agent" to UA,
@@ -115,12 +115,7 @@ class EgyDeadExtractor(
     )
 
     private fun postHeaders(referer: String, pageUrl: String): Map<String, String> {
-        val origin = try {
-            val u = java.net.URL(pageUrl)
-            "${u.protocol}://${u.host}"
-        } catch (e: Exception) {
-            referer
-        }
+        val origin = ExtractorKit.originOf(pageUrl) ?: referer
         return mapOf(
             "User-Agent" to UA,
             "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -143,12 +138,22 @@ class EgyDeadExtractor(
         if (seasons.isNotEmpty()) {
             return SeriesDescriptor(name, seasons)
         }
-        val eps = parseEpisodes(html, pageUrl)
+        val eps = parseEpisodeRefs(html, pageUrl)
         if (eps.isNotEmpty()) {
             return SeriesDescriptor(name, listOf(SeasonRef(1, pageUrl)))
         }
         if (isDubbed(name) || isDubbed(pageUrl)) {
             throw IllegalStateException("Skipped: dubbed content (مدبلج) is not supported.")
+        }
+        // A seasons/episodes container that parsed to nothing means the
+        // template changed — classified failure, not a fake movie (audit 11).
+        if (html.contains("seasons-list", ignoreCase = true) ||
+            html.contains("EpsList", ignoreCase = true)
+        ) {
+            throw ExtractionFailure.parseFailed(
+                "season/episode container present but empty on " +
+                    ExtractorKit.redactUrl(pageUrl),
+            )
         }
         // Movie / single episode page.
         return SeriesDescriptor(name, listOf(SeasonRef(1, pageUrl)))
@@ -156,16 +161,19 @@ class EgyDeadExtractor(
 
     override suspend fun loadSeason(season: SeasonRef, fetch: Fetcher): List<EpisodeRef> {
         val html = fetch.get(season.pageUrl, navHeaders(season.pageUrl))
-        val eps = parseEpisodes(html, season.pageUrl)
-        try {
-            android.util.Log.d("EgyDead", "season S" + season.num + " eps=" + eps.size)
-            eps.forEachIndexed { i, url ->
-                android.util.Log.d("EgyDead", "ep " + (i + 1) + ": ..." + url.takeLast(70))
-            }
-        } catch (e: Exception) {
-        }
+        val eps = parseEpisodeRefs(html, season.pageUrl)
+        ExtractorKit.debugLog("EgyDead", "season S" + season.num + " eps=" + eps.size)
         if (eps.isNotEmpty()) {
-            return eps.mapIndexed { index, url -> EpisodeRef(season.num, index + 1, url) }
+            // Real episode numbers from the anchors; unnumbered episodes get
+            // a sequential fallback instead of being dropped (audit 20).
+            return ExtractorKit.numberEpisodes(eps).map { (num, url) ->
+                EpisodeRef(season.num, num, url)
+            }
+        }
+        if (html.contains("EpsList", ignoreCase = true)) {
+            throw ExtractionFailure.parseFailed(
+                "EpsList present but empty on " + ExtractorKit.redactUrl(season.pageUrl),
+            )
         }
         return listOf(EpisodeRef(season.num, 1, season.pageUrl))
     }
@@ -173,10 +181,9 @@ class EgyDeadExtractor(
     // ---------------- stream resolving ----------------
 
     override suspend fun resolveStream(ep: EpisodeRef, fetch: Fetcher, serverId: String?): StreamRef? {
-        traceSb.clear()
+        clearTrace()
         uniErr = null
-        t("resolve: ..." + ep.pageUrl.takeLast(70))
-        t("ua=" + UA)
+        t("resolve: " + ExtractorKit.redactUrl(ep.pageUrl))
         t("browserMode=" + fetch.browserModeActive())
         try {
             val (_, servers) = fetchWatch(ep, fetch)
@@ -190,7 +197,7 @@ class EgyDeadExtractor(
             // legacy try-all order (VideoTube → StreamHG → MegaMax) is kept.
             val ordered = if (serverId != null) {
                 val picked = known.firstOrNull { it.first.id == serverId }
-                    ?: throw EgyDeadFailure.AllServersFailed("unknown server id: $serverId")
+                    ?: throw EgyDeadFailure.SelectedServerMissing()
                 listOf(picked)
             } else {
                 known
@@ -199,9 +206,11 @@ class EgyDeadExtractor(
             for ((option, s) in ordered) {
                 uniErr = null
                 val label = option.label
-                t("try " + label + ": ..." + s.link.takeLast(50))
+                t("try " + label + ": " + ExtractorKit.redactUrl(s.link))
                 val r = try {
                     resolveViaUni(s, ep.pageUrl, fetch)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: ChallengeNeeded) {
                     t(label + ": Cloudflare challenge -> manual page")
                     throw e
@@ -211,14 +220,14 @@ class EgyDeadExtractor(
                     uniErr = shortErr(e)
                     null
                 }
-                if (r != null && r.url.startsWith("http")) {
-                    t(label + ": OK -> ..." + r.url.takeLast(80))
+                if (r != null && ExtractorKit.isHttpUrl(r.url)) {
+                    t(label + ": OK -> " + ExtractorKit.redactUrl(r.url))
                     return StreamRef(r.url, UA, r.referer)
                 }
                 // A non-http(s) URL would reach ExoPlayer and die there with
                 // "open failed: ENOENT" — reject it here with a clear reason.
                 val reason = if (r != null) {
-                    "non-http url: " + r.url.take(80)
+                    "non-http url: " + ExtractorKit.redactUrl(r.url)
                 } else {
                     uniErr ?: "unknown"
                 }
@@ -229,6 +238,8 @@ class EgyDeadExtractor(
                 throw EgyDeadFailure.SelectedServerFailed(ordered.first().first.label, failures.joinToString("\n"))
             }
             throw EgyDeadFailure.AllServersFailed(failures.joinToString("\n"))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: ChallengeNeeded) {
             t("ABORT: ChallengeNeeded — manual solve timed out or was dismissed")
             throw e
@@ -246,9 +257,10 @@ class EgyDeadExtractor(
 
     // ---------------- watch page (View=1) + server list ----------------
 
-    private var watchKey: String? = null
-    private var watchHtmlCache: String? = null
-    private var watchServersCache: List<ServerEntry> = emptyList()
+    // Synchronized + TTL (audit 17): concurrent list/resolve must not read
+    // another episode's servers, and a rotated embed must expire.
+    private val watchCache =
+        ExtractorKit.SingleEntryCache<String, Pair<String, List<ServerEntry>>>(CACHE_TTL_MS)
 
     /**
      * Episode watch page (POST View=1) plus its parsed servers, cached per
@@ -256,14 +268,16 @@ class EgyDeadExtractor(
      * round-trip (and therefore one manual Cloudflare solve).
      */
     private suspend fun fetchWatch(ep: EpisodeRef, fetch: Fetcher): Pair<String, List<ServerEntry>> {
-        if (watchKey == ep.pageUrl && watchHtmlCache != null) {
-            t("POST View=1: cached (" + watchServersCache.size + " servers)")
-            return watchHtmlCache!! to watchServersCache
+        watchCache.get(ep.pageUrl)?.let { cached ->
+            t("POST View=1: cached (" + cached.second.size + " servers)")
+            return cached
         }
         val watchHtml = try {
             val h = fetch.postForm(ep.pageUrl, mapOf("View" to "1"), postHeaders(ep.pageUrl, ep.pageUrl))
             logFetch("POST View=1", fetch)
             h
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: ChallengeNeeded) {
             t("POST: Cloudflare challenge -> manual page")
             throw e
@@ -277,6 +291,8 @@ class EgyDeadExtractor(
             // DOES contain a server list, and the POST error is preserved.
             val g = try {
                 fetch.get(ep.pageUrl, navHeaders(ep.pageUrl))
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (ce: ChallengeNeeded) {
                 t("GET: Cloudflare challenge -> manual page")
                 throw ce
@@ -295,29 +311,47 @@ class EgyDeadExtractor(
             }
         }
         val servers = parseServers(watchHtml)
-        watchKey = ep.pageUrl
-        watchHtmlCache = watchHtml
-        watchServersCache = servers
+        if (servers.isNotEmpty()) watchCache.put(ep.pageUrl, watchHtml to servers)
         return watchHtml to servers
     }
 
-    /** Known EgyDead servers as (UI option, raw entry), in site preference order. */
+    /**
+     * Known EgyDead servers as (UI option, raw entry), in site preference
+     * order. Duplicate-type servers are ALL kept (audit 14) with numbered
+     * labels; ids hash the embed link under the old type prefix (audit 16),
+     * so an explicit pick survives a list reorder.
+     */
     private fun knownServers(servers: List<ServerEntry>): List<Pair<ServerOption, ServerEntry>> {
         val out = mutableListOf<Pair<ServerOption, ServerEntry>>()
-        servers.firstOrNull { isVideoTube(it) }?.let { out += ServerOption("videotube", "VideoTube") to it }
-        servers.firstOrNull { isStreamHG(it) }?.let { out += ServerOption("streamhg", "StreamHG") to it }
-        servers.firstOrNull { isMegaMax(it) }?.let { out += ServerOption("megamax", "MegaMax") to it }
+        val groups = listOf(
+            Triple("videotube", "VideoTube", servers.filter { isVideoTube(it) }),
+            Triple("streamhg", "StreamHG", servers.filter { isStreamHG(it) }),
+            Triple("megamax", "MegaMax", servers.filter { isMegaMax(it) }),
+        )
+        val seenLinks = mutableSetOf<String>()
+        for ((prefix, label, entries) in groups) {
+            entries.filter { seenLinks.add(it.link) }.forEachIndexed { index, entry ->
+                val name = if (index == 0) label else "$label ${index + 1}"
+                out += ServerOption(ExtractorKit.stableId(prefix, entry.link), name) to entry
+            }
+        }
         return out
     }
 
     override suspend fun listServers(ep: EpisodeRef, fetch: Fetcher): List<ServerOption> {
-        traceSb.clear()
+        clearTrace()
         uniErr = null
-        t("listServers: ..." + ep.pageUrl.takeLast(70))
+        t("listServers: " + ExtractorKit.redactUrl(ep.pageUrl))
         val (_, servers) = fetchWatch(ep, fetch)
         t("servers: " + servers.size + " " + servers.map { it.name.ifBlank { "?" } }.take(6).toString())
         if (servers.isEmpty()) throw EgyDeadFailure.NoServers()
-        return knownServers(servers).map { it.first }
+        // Consistent with resolveStream (audit 14): servers present but none
+        // known is a classified failure, not a silently empty list.
+        val known = knownServers(servers)
+        if (known.isEmpty()) {
+            throw EgyDeadFailure.NoKnownServers(servers.map { it.name.ifBlank { "?" } })
+        }
+        return known.map { it.first }
     }
 
     private data class Resolved(val url: String, val master: String?, val referer: String, val server: String)
@@ -328,7 +362,12 @@ class EgyDeadExtractor(
             isVideoTube(server) -> {
                 val embHtml = try {
                     fetch.get(link, navHeaders(epUrl))
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: ChallengeNeeded) {
+                    // Embed hosts are not the CF-guarded site: a challenge
+                    // here is a length-guard false positive, so this server
+                    // fails and the next candidate is tried (by design).
                     t("  embed CF challenge — treated as false positive")
                     uniErr = "embed challenge (false positive)"
                     return null
@@ -340,15 +379,20 @@ class EgyDeadExtractor(
                 t("  embed html=" + embHtml.length + " bytes")
                 logFetch("embed", fetch)
                 val master = extractVideoTubeMaster(embHtml)
-                    ?: run { uniErr = "no master.m3u8 in embed (packer/file)"; return null }
-                t("  master=..." + master.takeLast(70))
+                    ?: run { uniErr = "no .m3u8 in embed (packer/file)"; return null }
+                t("  master=" + ExtractorKit.redactUrl(master))
                 val target = pickBestVariant(master, link, fetch) ?: master
                 Resolved(target, master, link, "VideoTube")
             }
             isStreamHG(server) -> {
                 val dec = try {
                     decodeStreamHG(link, epUrl, fetch)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: ChallengeNeeded) {
+                    // Embed hosts are not the CF-guarded site: a challenge
+                    // here is a length-guard false positive, so this server
+                    // fails and the next candidate is tried (by design).
                     t("  embed CF challenge — treated as false positive")
                     uniErr = "embed challenge (false positive)"
                     return null
@@ -358,14 +402,19 @@ class EgyDeadExtractor(
                     return null
                 }
                     ?: run { uniErr = uniErr ?: "StreamHG decode failed"; return null }
-                t("  master=..." + dec.master.takeLast(70))
+                t("  master=" + ExtractorKit.redactUrl(dec.master))
                 val target = pickBestVariant(dec.master, dec.finalUrl, fetch) ?: dec.master
                 Resolved(target, dec.master, dec.finalUrl, "StreamHG")
             }
             isMegaMax(server) -> {
                 val mm = try {
                     extractMegaMax(link, fetch)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: ChallengeNeeded) {
+                    // Embed hosts are not the CF-guarded site: a challenge
+                    // here is a length-guard false positive, so this server
+                    // fails and the next candidate is tried (by design).
                     t("  embed CF challenge — treated as false positive")
                     uniErr = "embed challenge (false positive)"
                     return null
@@ -375,7 +424,7 @@ class EgyDeadExtractor(
                     return null
                 }
                     ?: run { uniErr = uniErr ?: "MegaMax failed"; return null }
-                t("  master=..." + mm.master.takeLast(70))
+                t("  master=" + ExtractorKit.redactUrl(mm.master))
                 val target = pickBestVariant(mm.master, mm.referer, fetch) ?: mm.master
                 Resolved(target, mm.master, mm.referer, "MegaMax")
             }
@@ -392,6 +441,8 @@ class EgyDeadExtractor(
         try {
             rawDecodeEmbed(embedUrl, referer, fetch)?.let { return it }
             t("  direct: no player config")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: ChallengeNeeded) {
             throw e
         } catch (e: ChallengeRecurred) {
@@ -425,11 +476,14 @@ class EgyDeadExtractor(
                             return HgDecoded(it, u)
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: ChallengeNeeded) {
                     throw e
                 } catch (e: ChallengeRecurred) {
                     throw e
                 } catch (e: Exception) {
+                    // Dead mirror: try the next one.
                 }
             }
             t("  mirrors: tried=$tried ok=0")
@@ -445,14 +499,15 @@ class EgyDeadExtractor(
                 }
             }
             if (!browserHtml.isNullOrBlank()) {
-                Regex(""""(https:[^"]*master\.m3u8[^"]*)"""", RegexOption.IGNORE_CASE)
-                    .find(browserHtml)?.let {
-                        t("  browser: OK (net master)")
-                        return HgDecoded(it.groupValues[1].replace("\\", ""), embedUrl)
-                    }
+                ExtractorKit.findMaster(browserHtml, embedUrl)?.let {
+                    t("  browser: OK (net master)")
+                    return HgDecoded(it, embedUrl)
+                }
             }
             t("  browser: no master (html=" + (browserHtml?.length ?: 0) + ")")
             if (uniErr == null) uniErr = "browser decode: no master"
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             if (uniErr == null) uniErr = "browser: " + shortErr(e)
         }
@@ -465,9 +520,11 @@ class EgyDeadExtractor(
         logFetch("embed", fetch)
         // Interstitial (main.js gate): the player config is not in this
         // document — resolve via hidden browser or mirrors instead.
-        if (Regex("""<script[^>]+src="[^"]*main\.js[^"]*"[^>]*>""").containsMatchIn(html)) {
+        if (MAIN_JS_RX.containsMatchIn(html)) {
             val viaBrowser = try {
                 js?.loadPage(embedUrl)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 null
             }
@@ -481,33 +538,20 @@ class EgyDeadExtractor(
         return null
     }
 
-    internal fun masterFromPlayerHtml(html: String, embedUrl: String): String? {        var hay = html
-        val packRx = Regex("""eval\(function\(p,a,c,k,e,d\)\{[^}]*\}\('([\s\S]*?)',(\d+),(\d+),'([\s\S]*?)'\.split\('\|'\)""")
-        packRx.findAll(html).forEach { pm ->
-            try {
-                hay += "\n" + unpackDeanEdwards(
-                    pm.groupValues[1],
-                    pm.groupValues[2].toInt(),
-                    pm.groupValues[3].toInt(),
-                    pm.groupValues[4].split('|'),
-                )
-            } catch (e: Exception) {
-            }
-        }
+    internal fun masterFromPlayerHtml(html: String, embedUrl: String): String? {
+        // Shared radix-62 single-pass unpacker (audit 7/37).
+        val hay = ExtractorKit.unpackAll(html)
         // var links={hls2:...,hls4:...,hls3:...} — hls2 first (usually healthy urlset)
-        val linksBlock = Regex("""var\s+links\s*=\s*\{([^}]*)\}""").find(hay)?.groupValues?.get(1)
+        val linksBlock = LINKS_BLOCK_RX.find(hay)?.groupValues?.get(1)
         if (linksBlock != null) {
-            for (k in listOf("hls2", "hls4", "hls3")) {
-                val v = Regex(""""?$k"?"?\s*:\s*"([^"]+)"""").find(linksBlock)?.groupValues?.get(1)
+            for (rx in LINKS_KEY_RXS) {
+                val v = rx.find(linksBlock)?.groupValues?.get(1)
                 val abs = absUrl(v, embedUrl)
                 if (abs != null) return abs
             }
         }
-        Regex(""""(https:[^"]*master\.m3u8[^"]*)"""", RegexOption.IGNORE_CASE)
-            .find(hay)?.let { return it.groupValues[1].replace("\\", "") }
-        Regex("""file\s*:\s*"([^"]*master[^"]*)"""", RegexOption.IGNORE_CASE)
-            .find(hay)?.let { return absUrl(it.groupValues[1], embedUrl) }
-        return null
+        // Config-scoped scan; the file need not be named master.m3u8 (21).
+        return ExtractorKit.findMaster(hay, embedUrl)
     }
 
     // ---------------- MegaMax ----------------
@@ -534,6 +578,8 @@ class EgyDeadExtractor(
         }
         val body = try {
             js.fetchJsonViaBrowser(pageUrl, "/iframe/$hashId", inertiaHeaders)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             uniErr = "browser inertia: " + shortErr(e)
             return null
@@ -556,19 +602,27 @@ class EgyDeadExtractor(
         val m = Regex("""^/(?:iframe|e|embed)/([A-Za-z0-9_-]+)""").find(parsed.path)
             ?: run { uniErr = "not an /iframe|e|embed/ url"; return null }
         val hashId = m.groupValues[1]
-        val origin = "${parsed.protocol}://${parsed.host}"
+        val origin = ExtractorKit.originOf(iframeUrl) ?: "${parsed.protocol}://${parsed.host}"
         // Lenient: Inertia JSON is small by design (< 2000 chars often).
         val pageHtml = fetch.get("$origin/iframe/$hashId", navHeaders("https://eg.megamax.cam/"))
         t("  megamax page=" + pageHtml.length + " bytes")
         logFetch("megamax page", fetch)
-        val dataJson = Regex("""<script data-page="app" type="application/json">([\s\S]*?)</script>""")
-            .find(pageHtml)?.groupValues?.get(1)
+        // Attribute-order independent (audit 18): type may precede data-page.
+        val dataJson = ExtractorKit.tagsWithInner(pageHtml, "script")
+            .firstOrNull { (attrs, _) ->
+                ExtractorKit.attr(attrs, "data-page") == "app" &&
+                    (ExtractorKit.attr(attrs, "type")?.contains("json", ignoreCase = true) == true)
+            }?.second
             ?: run { uniErr = "no data-page json"; return null }
         val page = try {
             JSONObject(dataJson)
         } catch (e: Exception) {
-            uniErr = "data-page json parse fail"
-            return null
+            try {
+                JSONObject(ExtractorKit.htmlUnescape(dataJson))
+            } catch (e2: Exception) {
+                uniErr = "data-page json parse fail"
+                return null
+            }
         }
         val version = page.optString("version", "")
         if (version.isBlank()) {
@@ -595,6 +649,8 @@ class EgyDeadExtractor(
                 "$origin/iframe/$hashId",
                 inertiaHeaders,
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: ChallengeNeeded) {
             browserInertia("$origin/iframe/$hashId", hashId, inertiaHeaders, fetch, "raw challenge")
         } catch (e: ChallengeRecurred) {
@@ -612,8 +668,8 @@ class EgyDeadExtractor(
         } catch (e: Exception) {
             null
         } ?: run {
-            uniErr = "streams json parse fail: " +
-                streamsBody.replace(Regex("\\s+"), " ").trim().take(200)
+            // Length only — never the response body (audit 28).
+            uniErr = "streams json parse fail (len=" + streamsBody.length + ")"
             return null
         }
         if (streams.optString("status") != "success") {
@@ -641,6 +697,8 @@ class EgyDeadExtractor(
                 try {
                     val dec = decodeStreamHG(embed, "$origin/iframe/$hashId", fetch)
                     if (dec != null) return MegaMaxOut(dec.master, dec.finalUrl)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: ChallengeNeeded) {
                     throw e
                 } catch (e: ChallengeRecurred) {
@@ -654,10 +712,10 @@ class EgyDeadExtractor(
     }
 
     private fun heightOf(resolution: String): Int {
-        Regex("""(\d{3,4})\s*[x×]\s*(\d{3,4})""").find(resolution)?.let {
+        DIMENSIONS_RX.find(resolution)?.let {
             return it.groupValues[2].toIntOrNull() ?: 0
         }
-        Regex("""(\d{3,4})p""", RegexOption.IGNORE_CASE).find(resolution)?.let {
+        HEIGHT_P_RX.find(resolution)?.let {
             return it.groupValues[1].toIntOrNull() ?: 0
         }
         return 0
@@ -683,29 +741,31 @@ class EgyDeadExtractor(
             var pendingW = 0
             var pendingBw = 0
             var pendingFrame = false
-            var best: Triple<Int, Int, String>? = null
+            // (score, uri): the score compared is the score stored — the old
+            // code compared score-with-bandwidth against a stored value
+            // without it, biasing every later variant (audit 37).
+            var best: Pair<Long, String>? = null
             for (raw in body.split('\n')) {
                 val t = raw.trim()
                 if (t.startsWith("#EXT-X-STREAM-INF") || t.startsWith("#EXT-X-I-FRAME-STREAM-INF")) {
                     pendingFrame = t.contains("EXT-X-I-FRAME")
-                    pendingH = Regex("""RESOLUTION=(\d+)x(\d+)""").find(t)?.groupValues?.get(2)?.toIntOrNull() ?: 0
-                    pendingW = Regex("""RESOLUTION=(\d+)x(\d+)""").find(t)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-                    pendingBw = Regex("""BANDWIDTH=(\d+)""").find(t)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-                    val quoted = Regex("""URI="([^"]+)"""").find(t)?.groupValues?.get(1)
+                    val res = RESOLUTION_RX.find(t)
+                    pendingW = res?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                    pendingH = res?.groupValues?.get(2)?.toIntOrNull() ?: 0
+                    pendingBw = BANDWIDTH_RX.find(t)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                    val quoted = VARIANT_URI_RX.find(t)?.groupValues?.get(1)
                     if (pendingFrame) {
                         pendingH = 0
                     } else if (quoted != null) {
-                        val score = pendingH * 100000 + pendingW * 100 + pendingBw
-                        val cur = best?.let { it.first * 100000 + it.second * 100 } ?: -1
-                        if (score > cur) best = Triple(pendingH, pendingBw, quoted)
+                        val score = pendingH * 100000L + pendingW * 100L + pendingBw
+                        if (score > (best?.first ?: -1L)) best = score to quoted
                         pendingH = 0
                         pendingW = 0
                         pendingBw = 0
                     }
                 } else if (t.isNotEmpty() && !t.startsWith("#") && pendingH + pendingW + pendingBw > 0 && !pendingFrame) {
-                    val score = pendingH * 100000 + pendingW * 100 + pendingBw
-                    val cur = best?.let { it.first * 100000 + it.second * 100 } ?: -1
-                    if (score > cur) best = Triple(pendingH, pendingBw, t)
+                    val score = pendingH * 100000L + pendingW * 100L + pendingBw
+                    if (score > (best?.first ?: -1L)) best = score to t
                     pendingH = 0
                     pendingW = 0
                     pendingBw = 0
@@ -716,8 +776,10 @@ class EgyDeadExtractor(
                     pendingFrame = false
                 }
             }
-            val uri = best?.third ?: return masterUrl
+            val uri = best?.second ?: return masterUrl
             absUrl(uri, masterUrl) ?: uri
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: ChallengeNeeded) {
             // Variant hosts are never the CF-guarded site; a challenge here is
             // a length-guard false positive — keep the master, no UI popup.
@@ -729,24 +791,18 @@ class EgyDeadExtractor(
 
     // ---------------- HTML parsing (script selectors) ----------------
 
-    private fun isDubbed(s: String): Boolean = Regex("مدبلج").containsMatchIn(s)
+    private fun isDubbed(s: String): Boolean = s.contains("مدبلج")
 
-    private fun cleanName(name: String): String {
-        return name.replace(Regex("<[^>]+>"), "")
-            .replace(Regex("&#\\d+;"), "")
-            .replace(Regex("""\s*\|\s*ايجي ديد.*$""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("\\s+"), " ")
+    private fun cleanName(name: String): String =
+        ExtractorKit.cleanText(name)
+            .replace(SITE_SUFFIX_RX, "")
+            .replace(WS_RX, " ")
             .trim()
             .ifBlank { "Unknown" }
-    }
 
     private fun parseName(html: String): String {
-        Regex(
-            """<div[^>]*class="singleTitle"[^>]*>\s*<span>\s*<em>([\s\S]*?)</em>""",
-            RegexOption.IGNORE_CASE,
-        ).find(html)?.let { return cleanName(it.groupValues[1]) }
-        Regex("""<title[^>]*>([\s\S]*?)</title>""", RegexOption.IGNORE_CASE)
-            .find(html)?.let { return cleanName(it.groupValues[1]) }
+        SINGLE_TITLE_RX.find(html)?.let { return cleanName(it.groupValues[1]) }
+        TITLE_RX.find(html)?.let { return cleanName(it.groupValues[1]) }
         return "Unknown"
     }
 
@@ -759,26 +815,10 @@ class EgyDeadExtractor(
     )
 
     private fun seasonNumFromText(t: String): Int? {
-        val s = try {
-            java.net.URLDecoder.decode(t, "UTF-8")
-        } catch (e: Exception) {
-            t
-        }
-        Regex("""الموسم\s*(\d+)""").find(s)?.let {
-            val n = it.groupValues[1].toIntOrNull()
-            if (n != null && n in 1..50) return n
-        }
-        Regex("""Season\s*(\d+)""", RegexOption.IGNORE_CASE).find(s)?.let {
-            val n = it.groupValues[1].toIntOrNull()
-            if (n != null && n in 1..50) return n
-        }
-        Regex("""[^\w]S0*(\d{1,2})(?!\d)""").find(" $s")?.let {
-            val n = it.groupValues[1].toIntOrNull()
-            if (n != null && n in 1..50) return n
-        }
-        Regex("""season-0*(\d{1,2})(?!\d)""").find(s)?.let {
-            val n = it.groupValues[1].toIntOrNull()
-            if (n != null && n in 1..50) return n
+        val s = ExtractorKit.percentDecode(t)
+        for (rx in SEASON_NUM_RXS) {
+            rx.find(" " + s)?.groupValues?.get(1)?.toIntOrNull()
+                ?.let { if (it in 1..50) return it }
         }
         for ((w, n) in arOrdinals) {
             if (s.contains("الموسم $w") || s.contains("الموسم$w")) return n
@@ -786,53 +826,26 @@ class EgyDeadExtractor(
         return null
     }
 
-    private fun hostOf(url: String): String = try {
-        java.net.URL(url).host
-    } catch (e: Exception) {
-        ""
-    }
-
-    private fun resolveHref(href: String, pageUrl: String): String? {
-        if (href.isBlank() || href.startsWith("javascript")) return null
-        if (href.startsWith("http")) return href
-        if (href.startsWith("//")) return "https:$href"
-        if (href.startsWith("/")) {
-            val h = hostOf(pageUrl)
-            if (h.isBlank()) return null
-            return "https://$h$href"
-        }
-        return null
-    }
+    private fun resolveHref(href: String, pageUrl: String): String? =
+        ExtractorKit.absUrl(href, pageUrl)
 
     private fun parseSeasons(html: String, pageUrl: String): List<SeasonRef> {
-        val sec = Regex(
-            """<div[^>]*class="seasons-list"[^>]*>([\s\S]*?)</ul>""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-        ).find(html) ?: return emptyList()
-        val scope = sec.groupValues[1]
-        data class Raw(val num: Int?, val url: String, val title: String)
+        // Widened container scope (audit 19); whole-document fallback is
+        // filtered by the /season/ link shape.
+        val scope = ExtractorKit.containerScope(html, "seasons-list")
+        data class Raw(val num: Int?, val url: String)
         val raws = mutableListOf<Raw>()
-        var dubbed = 0
-        Regex(
-            """<a[^>]+href="([^"]*\/season\/[^"]*)"[^>]*?(?:title="([^"]*)")?[^>]*>([\s\S]{0,3000}?)</a>""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-        ).findAll(scope).forEach { m ->
-            val href0 = m.groupValues[1]
-            if (!href0.contains("/season/") || href0.endsWith("/season/")) return@forEach
-            val href = resolveHref(href0, pageUrl) ?: return@forEach
-            val titleAttr = m.groupValues[2]
-            val inner = m.groupValues[3]
-            val bt = Regex(
-                """<h1[^>]*class="BottomTitle"[^>]*>([\s\S]*?)</h1>""",
-                RegexOption.IGNORE_CASE,
-            ).find(inner)?.groupValues?.get(1).orEmpty()
+        val seenUrls = mutableSetOf<String>()
+        for ((attrs, inner) in ExtractorKit.tagsWithInner(scope, "a")) {
+            val href0 = ExtractorKit.attr(attrs, "href") ?: continue
+            if (!href0.contains("/season/") || href0.endsWith("/season/")) continue
+            val href = resolveHref(href0, pageUrl) ?: continue
+            if (!seenUrls.add(href)) continue
+            val titleAttr = ExtractorKit.attr(attrs, "title").orEmpty()
+            val bt = BOTTOM_TITLE_RX.find(inner)?.groupValues?.get(1).orEmpty()
             val label = "$titleAttr $bt".trim()
-            if (isDubbed(label) || isDubbed(href)) {
-                dubbed++
-                return@forEach
-            }
-            val num = seasonNumFromText("$label $href")
-            raws.add(Raw(num, href, cleanName(bt.ifBlank { titleAttr.ifBlank { href } })))
+            if (isDubbed(label) || isDubbed(href)) continue
+            raws.add(Raw(seasonNumFromText("$label $href"), href))
         }
         if (raws.isEmpty()) return emptyList()
         val withNum = raws.filter { it.num != null }
@@ -845,130 +858,80 @@ class EgyDeadExtractor(
             numbered.add(r.copy(num = next))
             used.add(next)
         }
-        val seen = mutableSetOf<Int>()
-        return numbered.mapNotNull { r -> r.num?.let { it to r } }
-            .filter { seen.add(it.first) }
-            .sortedBy { it.first }
-            .map { SeasonRef(it.first, it.second.url) }
+        // Dedupe by URL (above), not by number: a distinct season card with
+        // a repeated number is kept rather than dropped (audit 20).
+        return numbered.mapNotNull { r -> r.num?.let { SeasonRef(it, r.url) } }
+            .sortedBy { it.num }
     }
 
-    private fun parseEpisodes(html: String, pageUrl: String): List<String> {
-        val sec = Regex(
-            """<div[^>]*class="EpsList"[^>]*>([\s\S]*?)</div>\s*</div>""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-        ).find(html) ?: return emptyList()
-        val scope = sec.groupValues[1]
-        val found = LinkedHashMap<String, Pair<String, Int>>()
-        Regex(
-            """<a[^>]+href="([^"]*\/episode\/[^"]*)"[^>]*(?:title="([^"]*)")?[^>]*>([\s\S]{0,1500}?)</a>""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-        ).findAll(scope).forEach { m ->
-            val href0 = m.groupValues[1]
-            if (href0.endsWith("/episode/")) return@forEach
-            val href = resolveHref(href0, pageUrl) ?: return@forEach
-            val titleAttr = m.groupValues[2]
-            val innerText = m.groupValues[3].replace(Regex("<[^>]+>"), " ")
-            val label = "$titleAttr $innerText".replace(Regex("\\s+"), " ").trim()
-            if (isDubbed(label) || isDubbed(href)) return@forEach
-            var num: Int? = Regex("""حلقه?\s*(\d+)""").find(label)?.groupValues?.get(1)?.toIntOrNull()
-            if (num == null) num = Regex("""(\d+)""").find(innerText)?.groupValues?.get(1)?.toIntOrNull()
-            if (num == null) {
-                num = Regex("""-e0*(\d+)/?$""", RegexOption.IGNORE_CASE).find(href)?.groupValues?.get(1)?.toIntOrNull()
-                    ?: Regex("الحلقة-0*(\\d+)").find(href)?.groupValues?.get(1)?.toIntOrNull()
-            }
-            if (num == null) return@forEach
-            val key = href.replace(Regex("/+$"), "/")
-            if (!found.containsKey(key)) found[key] = href to num
+    /**
+     * Episode (number?, url) pairs in document order. Unnumbered episodes
+     * are kept with a null number (sequential fallback upstream) instead of
+     * being dropped (audit 20); dedupe is by URL.
+     */
+    internal fun parseEpisodeRefs(html: String, pageUrl: String): List<Pair<Int?, String>> {
+        val scope = ExtractorKit.containerScope(html, "EpsList")
+        val found = LinkedHashMap<String, Pair<Int?, String>>()
+        for ((attrs, inner) in ExtractorKit.tagsWithInner(scope, "a")) {
+            val href0 = ExtractorKit.attr(attrs, "href") ?: continue
+            if (!href0.contains("/episode/") || href0.endsWith("/episode/")) continue
+            val href = resolveHref(href0, pageUrl) ?: continue
+            val titleAttr = ExtractorKit.attr(attrs, "title").orEmpty()
+            val innerText = ExtractorKit.cleanText(inner)
+            val label = "$titleAttr $innerText".replace(WS_RX, " ").trim()
+            if (isDubbed(label) || isDubbed(href)) continue
+            var num = EP_LABEL_RX.find(label)?.groupValues?.get(1)?.toIntOrNull()
+            if (num == null) num = ExtractorKit.episodeNumber(innerText, href)
+            val key = href.replace(TRAILING_SLASHES_RX, "/")
+            if (!found.containsKey(key)) found[key] = num to href
         }
-        return found.values.sortedBy { it.second }.map { it.first }
+        return found.values.toList()
     }
 
     private data class ServerEntry(val link: String, val name: String)
 
     private fun parseServers(watchHtml: String): List<ServerEntry> {
-        return Regex(
-            """<li[^>]*data-link="([^"]+)"[^>]*>([\s\S]*?)</li>""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-        ).findAll(watchHtml).map { m ->
-            val name = m.groupValues[2].replace(Regex("<[^>]+>"), " ")
-                .replace(Regex("\\s+"), " ").trim()
-            ServerEntry(m.groupValues[1], name)
-        }.toList()
-    }
-
-    private fun isVideoTube(s: ServerEntry): Boolean =
-        Regex("vidtube|videotube", RegexOption.IGNORE_CASE).containsMatchIn(s.name + " " + s.link)
-
-    private fun isStreamHG(s: ServerEntry): Boolean =
-        Regex("streamhg|streamwish|hgcloud", RegexOption.IGNORE_CASE).containsMatchIn(s.name + " " + s.link)
-
-    private fun isMegaMax(s: ServerEntry): Boolean =
-        Regex("megamax", RegexOption.IGNORE_CASE).containsMatchIn(s.name + " " + s.link)
-
-    // ---------------- small helpers ----------------
-
-    private fun normLink(link: String): String? {
-        val t = link.trim()
-        if (t.isBlank()) return null
-        if (t.startsWith("//")) return "https:$t"
-        if (t.startsWith("http")) return t
-        return null
-    }
-
-    internal fun absUrl(f: String?, base: String): String? {
-        if (f.isNullOrBlank()) return null
-        val s = f.replace("\\", "")
-        if (s.startsWith("//")) return "https:$s"
-        if (s.startsWith("http")) return s
-        // Relative or root-relative reference (UniExtract parity: new
-        // URL(master, origin)) — e.g. index-f3-v1-a1.m3u8?... against the
-        // embed directory. Never return it unresolved: ExoPlayer would die
-        // with "open failed: ENOENT" on a bare relative path.
-        return try {
-            java.net.URL(java.net.URL(base), s).toString()
-        } catch (e: Exception) {
-            null
-        }
-    }
-
-    private fun unpackDeanEdwards(p: String, a: Int, c: Int, k: List<String>): String {
-        var out = p
-        var i = c
-        while (i-- > 0) {
-            val key = k.getOrNull(i).orEmpty()
-            if (key.isNotEmpty()) {
-                out = out.replace(Regex("\\b" + i.toString(a) + "\\b"), key)
-            }
+        // Attribute-order independent (audit 18).
+        val out = mutableListOf<ServerEntry>()
+        for ((attrs, inner) in ExtractorKit.tagsWithInner(watchHtml, "li")) {
+            val link = ExtractorKit.attr(attrs, "data-link")?.takeIf { it.isNotBlank() }
+                ?: continue
+            out += ServerEntry(link, ExtractorKit.cleanText(inner))
         }
         return out
     }
 
-    private fun extractVideoTubeMaster(embedHtml: String): String? {
-        var hay = embedHtml
-        val packRx = Regex("""eval\(function\(p,a,c,k,e,d\)\{[^}]*\}\('([\s\S]*?)',(\d+),(\d+),'([\s\S]*?)'\.split\('\|'\)""")
-        packRx.findAll(embedHtml).forEach { pm ->
-            try {
-                hay += "\n" + unpackDeanEdwards(
-                    pm.groupValues[1],
-                    pm.groupValues[2].toInt(),
-                    pm.groupValues[3].toInt(),
-                    pm.groupValues[4].split('|'),
-                )
-            } catch (e: Exception) {
-            }
-        }
-        Regex("""file\s*:\s*"([^"]*master\.m3u8[^"]*)"""", RegexOption.IGNORE_CASE)
-            .find(hay)?.let { return it.groupValues[1] }
-        Regex(""""(https:[^"]*master\.m3u8[^"]*)"""", RegexOption.IGNORE_CASE)
-            .find(hay)?.let { return it.groupValues[1].replace("\\", "") }
-        return null
+    private fun isVideoTube(s: ServerEntry): Boolean =
+        VIDTUBE_RX.containsMatchIn(s.name + " " + s.link)
+
+    private fun isStreamHG(s: ServerEntry): Boolean =
+        STREAMHG_RX.containsMatchIn(s.name + " " + s.link)
+
+    private fun isMegaMax(s: ServerEntry): Boolean =
+        s.name.contains("megamax", ignoreCase = true) ||
+            s.link.contains("megamax", ignoreCase = true)
+
+    // ---------------- small helpers ----------------
+
+    private fun normLink(link: String): String? {
+        val t = ExtractorKit.cleanUrl(link)
+        if (t.isBlank()) return null
+        if (t.startsWith("//")) return "https:$t"
+        // Real scheme check: "httpevil…" and file:/content: are rejected.
+        return if (ExtractorKit.isHttpUrl(t)) t else null
     }
+
+    internal fun absUrl(f: String?, base: String): String? =
+        ExtractorKit.absUrl(f, base)
+
+    private fun extractVideoTubeMaster(embedHtml: String): String? =
+        ExtractorKit.findMaster(ExtractorKit.unpackAll(embedHtml))
 
     private fun hgFileId(embedUrl: String): String? {
         return try {
             val path = java.net.URL(embedUrl).path
-            Regex("""/e/([A-Za-z0-9]+)""").find(path)?.groupValues?.get(1)
-                ?: Regex("""embed-([A-Za-z0-9]+)\.html""", RegexOption.IGNORE_CASE).find(path)?.groupValues?.get(1)
+            HG_E_RX.find(path)?.groupValues?.get(1)
+                ?: HG_EMBED_RX.find(path)?.groupValues?.get(1)
         } catch (e: Exception) {
             null
         }
@@ -979,6 +942,43 @@ class EgyDeadExtractor(
         const val SEC_CH_UA = "\"Chromium\";v=\"126\", \"Google Chrome\";v=\"126\", \"Not=A?Brand\";v=\"99\""
         const val SEC_CH_UA_PLATFORM = "\"Android\""
         const val LOCALE = "ar-EG,ar;q=0.9,en-US;q=0.8,en;q=0.7"
+        const val CACHE_TTL_MS = 5 * 60 * 1000L
+        val WS_RX = Regex("""\s+""")
+        val SITE_SUFFIX_RX = Regex("""\s*\|\s*ايجي ديد.*$""", RegexOption.IGNORE_CASE)
+        val SINGLE_TITLE_RX = Regex(
+            """<div[^>]*class="singleTitle"[^>]*>\s*<span>\s*<em>([\s\S]*?)</em>""",
+            RegexOption.IGNORE_CASE,
+        )
+        val TITLE_RX = Regex("""<title[^>]*>([\s\S]*?)</title>""", RegexOption.IGNORE_CASE)
+        val BOTTOM_TITLE_RX = Regex(
+            """<h1[^>]*class="BottomTitle"[^>]*>([\s\S]*?)</h1>""",
+            RegexOption.IGNORE_CASE,
+        )
+        val EP_LABEL_RX = Regex("""حلقه?\s*(\d+)""")
+        val TRAILING_SLASHES_RX = Regex("""/+$""")
+        val VIDTUBE_RX = Regex("""vidtube|videotube""", RegexOption.IGNORE_CASE)
+        val STREAMHG_RX = Regex("""streamhg|streamwish|hgcloud""", RegexOption.IGNORE_CASE)
+        val MAIN_JS_RX = Regex(
+            """<script[^>]+src=["'][^"']*main\.js[^"']*["'][^>]*>""",
+            RegexOption.IGNORE_CASE,
+        )
+        val LINKS_BLOCK_RX = Regex("""var\s+links\s*=\s*\{([^}]*)\}""")
+        val LINKS_KEY_RXS = listOf("hls2", "hls4", "hls3").map { k ->
+            Regex("\"?$k\"?\\s*:\\s*[\"']([^\"']+)[\"']")
+        }
+        val RESOLUTION_RX = Regex("""RESOLUTION=(\d+)x(\d+)""")
+        val DIMENSIONS_RX = Regex("""(\d{3,4})\s*[x×]\s*(\d{3,4})""")
+        val BANDWIDTH_RX = Regex("""(?<![A-Z-])BANDWIDTH=(\d+)""")
+        val VARIANT_URI_RX = Regex("""URI="([^"]+)"""")
+        val HEIGHT_P_RX = Regex("""(\d{3,4})p""", RegexOption.IGNORE_CASE)
+        val HG_E_RX = Regex("""/e/([A-Za-z0-9]+)""")
+        val HG_EMBED_RX = Regex("""embed-([A-Za-z0-9]+)\.html""", RegexOption.IGNORE_CASE)
+        val SEASON_NUM_RXS = listOf(
+            Regex("""الموسم\s*(\d+)"""),
+            Regex("""Season\s*(\d+)""", RegexOption.IGNORE_CASE),
+            Regex("""[^\w]S0*(\d{1,2})(?!\d)"""),
+            Regex("""season-0*(\d{1,2})(?!\d)"""),
+        )
         val HG_MIRRORS = listOf(
             "audinifer.com", "hanerix.com", "hglamioz.com", "niramirus.com",
             "playnixes.com", "medixiru.com", "vibuxer.com",
