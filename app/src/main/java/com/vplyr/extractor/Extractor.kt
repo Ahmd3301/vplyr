@@ -46,6 +46,52 @@ class ChallengeNeeded(val url: String) : Exception("Cloudflare challenge: $url")
  */
 class ChallengeRecurred(val url: String) : Exception("Cloudflare returned immediately after solve: $url")
 
+/**
+ * The hidden browser exists but no WebView is attached yet (activity still
+ * starting, or the renderer died and is being recreated). This is a
+ * transient readiness state, NOT a site/challenge failure: callers wait and
+ * retry once instead of surfacing a dead-end "Browser unavailable".
+ */
+class BrowserNotReadyException :
+    Exception("المتصفح الداخلي لسه بيجهز، حاول تاني بعد لحظات")
+
+/** The hidden browser was ready but the page load itself failed/timed out. */
+class BrowserLoadException(url: String) :
+    Exception("تعذر تحميل الصفحة في المتصفح الداخلي: ${FetchLog.redactUrl(url)}")
+
+/**
+ * Pure readiness state machine for the hidden browser: attached generations
+ * only ever move forward, a detach of a stale view never clears a newer
+ * attachment, and every render-process death requests exactly one recreate.
+ * Kept Android-free so it is unit-testable.
+ */
+class BrowserReadiness {
+    private var nextGeneration: Int = 0
+    var currentGeneration: Int = 0
+        private set
+    var recreateRequests: Int = 0
+        private set
+    val isReady: Boolean get() = currentGeneration > 0
+
+    fun onAttach(): Int {
+        currentGeneration = ++nextGeneration
+        return currentGeneration
+    }
+
+    /** Returns true when [generation] was the live attachment. */
+    fun onDetach(generation: Int): Boolean {
+        if (generation == 0 || generation != currentGeneration) return false
+        currentGeneration = 0
+        return true
+    }
+
+    fun onRenderProcessGone(generation: Int): Boolean {
+        if (!onDetach(generation)) return false
+        recreateRequests++
+        return true
+    }
+}
+
 /** Executes page-embedded decoder scripts (hidden WebView, wired by the UI layer). */
 interface JsExecutor {
     suspend fun executeDecoder(script: String, pageUrl: String): String?

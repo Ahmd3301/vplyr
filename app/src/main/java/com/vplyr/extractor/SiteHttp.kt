@@ -539,8 +539,16 @@ class Fetcher(
      * not a silent retry loop.
      */
     private suspend fun viaBrowser(url: String, minExpectedLength: Int? = 2000): String {
-        val html = browserLoad?.invoke(url)
-            ?: throw IllegalStateException("Browser unavailable")
+        val load = browserLoad ?: throw BrowserNotReadyException()
+        val html = try {
+            load(url)
+        } catch (e: BrowserNotReadyException) {
+            // Browser was still attaching/recreating: it already waited for
+            // readiness internally, so one short retry covers the race
+            // instead of failing the whole extraction.
+            delay(750)
+            load(url)
+        } ?: throw BrowserLoadException(url)
         if (!CloudflareGate.isChallenge(html, 200, null, false, minExpectedLength = minExpectedLength)) {
             lastFetch = FetchInfo(200, url, html.length, true)
             return html
@@ -551,7 +559,7 @@ class Fetcher(
         lastNeededSolve = true
         val cleared = onChallenge?.invoke(url) ?: false
         if (!cleared) throw ChallengeNeeded(url)
-        val retry = browserLoad?.invoke(url)
+        val retry = load(url)
         if (retry != null && !CloudflareGate.isChallenge(retry, 200, null, false)) {
             lastFetch = FetchInfo(200, url, retry.length, true)
             return retry
@@ -671,19 +679,20 @@ class Fetcher(
      * on hostile networks it stays rejected even with valid cookies.
      */
     private suspend fun viaBrowserPost(url: String): String {
-        val watch = browserWatch ?: throw IllegalStateException("Browser unavailable")
-        val html = watch(url) ?: throw IllegalStateException(
-            "Browser watch failed for ${FetchLog.redactUrl(url)}",
-        )
+        val watch = browserWatch ?: throw BrowserNotReadyException()
+        val html = try {
+            watch(url)
+        } catch (e: BrowserNotReadyException) {
+            delay(750)
+            watch(url)
+        } ?: throw BrowserLoadException(url)
         lastFetch = FetchInfo(200, url, html.length, true)
         if (!CloudflareGate.isChallenge(html, 200, null, false)) return html
         CfSessionStore.invalidateForUrl(client.context, url)
         lastNeededSolve = true
         val cleared = onChallenge?.invoke(url) ?: false
         if (!cleared) throw ChallengeNeeded(url)
-        val retry = watch(url) ?: throw IllegalStateException(
-            "Browser watch failed for ${FetchLog.redactUrl(url)}",
-        )
+        val retry = watch(url) ?: throw BrowserLoadException(url)
         if (!CloudflareGate.isChallenge(retry, 200, null, false)) {
             lastFetch = FetchInfo(200, url, retry.length, true)
             return retry

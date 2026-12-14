@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -30,10 +31,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.vplyr.R
+import com.vplyr.extractor.BrowserNotReadyException
+import com.vplyr.extractor.BrowserReadiness
 import com.vplyr.extractor.CfSessionStore
 import com.vplyr.extractor.CloudflareGate
 import com.vplyr.theme.PlyrColors
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -117,7 +124,14 @@ private fun debugLog(view: WebView?, tag: String, message: String) {
 
 /** Runs page decoder scripts in a 1px hidden WebView (the in-app `vm sandbox`). */
 class HiddenJsRunner {
-    private var webView: WebView? = null
+    private val readiness = BrowserReadiness()
+    private val attached = MutableStateFlow<Pair<WebView, Int>?>(null)
+    private val _recreateRequests = MutableStateFlow(0)
+
+    /** Bumped when the renderer dies; the host composable recreates the view. */
+    val recreateRequests: StateFlow<Int> = _recreateRequests
+
+    val isReady: Boolean get() = attached.value != null
 
     /**
      * Serialises every operation on the single shared 1px WebView: two
@@ -135,15 +149,41 @@ class HiddenJsRunner {
     private val opGen = java.util.concurrent.atomic.AtomicInteger(0)
 
     fun attach(view: WebView) {
-        webView = view
+        attached.value = view to readiness.onAttach()
     }
+
+    /** Clears the live reference when [view] leaves composition. */
+    fun detach(view: WebView) {
+        val current = attached.value ?: return
+        if (current.first === view && readiness.onDetach(current.second)) {
+            attached.value = null
+        }
+    }
+
+    /** Renderer died: drop the dead view and ask the host to recreate it. */
+    fun onRenderProcessGone(view: WebView?) {
+        val current = attached.value ?: return
+        if (view != null && current.first !== view) return
+        if (readiness.onRenderProcessGone(current.second)) {
+            attached.value = null
+            _recreateRequests.value = readiness.recreateRequests
+        }
+    }
+
+    /**
+     * Waits (bounded) for a WebView to attach instead of failing instantly
+     * when extraction starts before composition or during recreation.
+     */
+    private suspend fun awaitWebView(timeoutMs: Long = 15_000): WebView =
+        withTimeoutOrNull(timeoutMs) { attached.first { it != null }?.first }
+            ?: throw BrowserNotReadyException()
 
     /** Loads a full page in the hidden browser and returns its HTML. */
     suspend fun loadPage(url: String, timeoutMs: Long = 60000): String? =
         opMutex.withLock { loadPageLocked(url, timeoutMs) }
 
     private suspend fun loadPageLocked(url: String, timeoutMs: Long): String? {
-        val view = webView ?: return null
+        val view = awaitWebView()
         val gen = opGen.incrementAndGet()
         return try {
             kotlinx.coroutines.withTimeout(timeoutMs) {
@@ -188,6 +228,10 @@ class HiddenJsRunner {
                 }
                 evalJs(view, "(function(){return document.documentElement.outerHTML;})()", gen)
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: BrowserNotReadyException) {
+            throw e
         } catch (e: Exception) {
             null
         }
@@ -218,7 +262,7 @@ class HiddenJsRunner {
         opMutex.withLock { loadWatchPageLocked(url, timeoutMs) }
 
     private suspend fun loadWatchPageLocked(url: String, timeoutMs: Long): String? {
-        val view = webView ?: return null
+        val view = awaitWebView()
         val prevClient = try {
             view.webViewClient
         } catch (e: Exception) {
@@ -251,7 +295,10 @@ class HiddenJsRunner {
                         override fun onRenderProcessGone(
                             view: WebView?,
                             detail: RenderProcessGoneDetail?,
-                        ): Boolean = true
+                        ): Boolean {
+                            onRenderProcessGone(view)
+                            return true
+                        }
                     }
                     safelyLoad(view, url, gen)
                 }
@@ -321,6 +368,10 @@ class HiddenJsRunner {
                 // Timeout with no servers and no challenge: diagnosable null.
                 null
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: BrowserNotReadyException) {
+            throw e
         } catch (e: Exception) {
             return null
         } finally {
@@ -352,7 +403,7 @@ class HiddenJsRunner {
         headers: Map<String, String>,
         timeoutMs: Long,
     ): String? {
-        val view = webView ?: return null
+        val view = awaitWebView()
         fun dlog(msg: String) = debugLog(view, "EgyDead", "watchJson: " + msg.take(300))
         return try {
             kotlinx.coroutines.withTimeout(timeoutMs) {
@@ -421,6 +472,10 @@ class HiddenJsRunner {
                 dlog("poll timeout")
                 null
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: BrowserNotReadyException) {
+            throw e
         } catch (e: Exception) {
             debugLog(view, "EgyDead", "watchJson: exception " + e.javaClass.simpleName)
             null
@@ -454,7 +509,7 @@ class HiddenJsRunner {
         opMutex.withLock { executeDecoderLocked(script, pageUrl) }
 
     private suspend fun executeDecoderLocked(script: String, pageUrl: String): String? {
-        val view = webView ?: return null
+        val view = awaitWebView()
         val gen = opGen.incrementAndGet()
         // NOTE: `var document = ...` / `var window = ...` CANNOT shadow real
         // browser globals (read-only), so a plain prefix silently runs the
@@ -500,6 +555,10 @@ class HiddenJsRunner {
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun HiddenJsWebView(runner: HiddenJsRunner) {
+    // Recreate the WebView from scratch after a renderer death; the runner
+    // waits for the new attachment instead of using the dead view.
+    val recreateGen by runner.recreateRequests.collectAsState()
+    androidx.compose.runtime.key(recreateGen) {
     AndroidView(
         factory = { ctx ->
             WebView(ctx).apply {
@@ -532,13 +591,25 @@ fun HiddenJsWebView(runner: HiddenJsRunner) {
                     override fun onRenderProcessGone(
                         view: WebView?,
                         detail: RenderProcessGoneDetail?,
-                    ): Boolean = true
+                    ): Boolean {
+                        runner.onRenderProcessGone(view)
+                        return true
+                    }
                 }
                 runner.attach(this)
             }
         },
+        onRelease = { view ->
+            runner.detach(view)
+            try {
+                view.stopLoading()
+                view.destroy()
+            } catch (e: Exception) {
+            }
+        },
         modifier = Modifier.size(1.dp),
     )
+    }
 }
 
 /**

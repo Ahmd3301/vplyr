@@ -33,12 +33,24 @@ import com.vplyr.player.DeepLinkParser
 import kotlinx.coroutines.launch
 import com.vplyr.player.DeepLinkResult
 import com.vplyr.player.PlayerViewModel
+import com.vplyr.extractor.JsExecutor
 import com.vplyr.theme.PlyrColors
+import com.vplyr.ui.HiddenJsRunner
+import com.vplyr.ui.HiddenJsWebView
 import com.vplyr.ui.PlyrPlayerScreen
 
 class MainActivity : ComponentActivity() {
     val viewModel: PlayerViewModel by viewModels()
     private val mainViewModel: MainViewModel by viewModels()
+
+    /**
+     * The hidden browser lives at activity level, composed regardless of
+     * the visible screen. It used to live inside PlyrPlayerScreen, so any
+     * extraction started from the main screen (or after leaving the
+     * player) found no attached WebView and failed with
+     * "Browser unavailable".
+     */
+    private val jsRunner = HiddenJsRunner()
 
     companion object {
         const val ACTION_EXPAND_PIP = "com.vplyr.ACTION_EXPAND_PIP"
@@ -50,6 +62,22 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         mainViewModel.attachPlayer(viewModel)
+        viewModel.jsExecutor = object : JsExecutor {
+            override suspend fun executeDecoder(script: String, pageUrl: String): String? =
+                jsRunner.executeDecoder(script, pageUrl)
+
+            override suspend fun loadPage(url: String): String? =
+                jsRunner.loadPage(url)
+
+            override suspend fun loadWatchPage(url: String): String? =
+                jsRunner.loadWatchPage(url)
+
+            override suspend fun fetchJsonViaBrowser(
+                pageUrl: String,
+                apiPath: String,
+                headers: Map<String, String>,
+            ): String? = jsRunner.fetchJsonViaBrowser(pageUrl, apiPath, headers)
+        }
 
         setContent {
             val screen by mainViewModel.screen.collectAsState()
@@ -80,6 +108,9 @@ class MainActivity : ComponentActivity() {
                 modifier = Modifier.fillMaxSize(),
                 color = PlyrColors.Background,
             ) {
+                // Always composed (1px): extraction from any screen finds
+                // a ready hidden browser.
+                HiddenJsWebView(runner = jsRunner)
                 if (screen == Screen.PLAYER) {
                     PlyrPlayerScreen(viewModel = viewModel)
                 } else {

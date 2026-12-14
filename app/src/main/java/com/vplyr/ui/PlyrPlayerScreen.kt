@@ -34,7 +34,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.vplyr.R
 import com.vplyr.extractor.ExtractorUa
-import com.vplyr.extractor.JsExecutor
 import com.vplyr.player.PlayerViewModel
 
 import com.vplyr.theme.PlyrColors
@@ -52,26 +51,8 @@ fun PlyrPlayerScreen(viewModel: PlayerViewModel) {
     val showVolumeSlider = widthDp >= PlyrDimens.BreakpointVeryNarrow
     val narrowTimeDisplay = widthDp < PlyrDimens.BreakpointVeryNarrow
 
-    // Hidden JS engine for extractor decoder scripts (never visible).
-    val jsRunner = remember { HiddenJsRunner() }
-    LaunchedEffect(jsRunner) {
-        viewModel.jsExecutor = object : JsExecutor {
-            override suspend fun executeDecoder(script: String, pageUrl: String): String? =
-                jsRunner.executeDecoder(script, pageUrl)
-
-            override suspend fun loadPage(url: String): String? =
-                jsRunner.loadPage(url)
-
-            override suspend fun loadWatchPage(url: String): String? =
-                jsRunner.loadWatchPage(url)
-
-            override suspend fun fetchJsonViaBrowser(
-                pageUrl: String,
-                apiPath: String,
-                headers: Map<String, String>,
-            ): String? = jsRunner.fetchJsonViaBrowser(pageUrl, apiPath, headers)
-        }
-    }
+    // The hidden JS engine is owned by MainActivity and composed at the
+    // root, so extraction works from every screen (see MainActivity).
 
     // Title shares the exact show/hide effect of the controls bar:
     // 400ms fade + vertical slide, driven by the same controlsVisible flag.
@@ -132,8 +113,6 @@ fun PlyrPlayerScreen(viewModel: PlayerViewModel) {
                 detectTapGestures(onTap = { viewModel.onUserInteraction() })
             },
     ) {
-
-        HiddenJsWebView(runner = jsRunner)
 
         // Extraction states first: the error branches below must not shadow them.
         if (state.extractionLoading) {

@@ -47,6 +47,7 @@ import com.vplyr.extractor.EgyDeadFailure
 import com.vplyr.extractor.FaselHdExtractor
 import com.vplyr.extractor.MajedExtractor
 import com.vplyr.extractor.Fetcher
+import com.vplyr.extractor.BrowserNotReadyException
 import com.vplyr.extractor.JsExecutor
 import com.vplyr.extractor.KrmzyExtractor
 import com.vplyr.extractor.SeasonRef
@@ -1141,8 +1142,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val fetch = Fetcher(
             siteClient,
             { url -> awaitChallengeClearance(url) },
-            { url -> jsExecutor?.loadPage(url) },
-            { url -> jsExecutor?.loadWatchPage(url) },
+            { url -> (jsExecutor ?: throw BrowserNotReadyException()).loadPage(url) },
+            { url -> (jsExecutor ?: throw BrowserNotReadyException()).loadWatchPage(url) },
         )
         val episode = EpisodeRef(item.series?.seasonNum ?: 1, item.series?.epNum ?: 1, pageUrl)
         val stream = withContext(Dispatchers.IO) { extractor.resolveStream(episode, fetch, null) } ?: return null
@@ -1167,8 +1168,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private fun fetcherFor(extractor: com.vplyr.extractor.Extractor): Fetcher = Fetcher(
         SiteClient(getApplication(), extractor.id),
         { url -> awaitChallengeClearance(url) },
-        { url -> jsExecutor?.loadPage(url) },
-        { url -> jsExecutor?.loadWatchPage(url) },
+        { url -> (jsExecutor ?: throw BrowserNotReadyException()).loadPage(url) },
+        { url -> (jsExecutor ?: throw BrowserNotReadyException()).loadWatchPage(url) },
     )
 
     /**
@@ -1325,8 +1326,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 val fetch = Fetcher(
                     client,
                     { url -> awaitChallengeClearance(url) },
-                    { url -> jsExecutor?.loadPage(url) },
-                    { url -> jsExecutor?.loadWatchPage(url) },
+                    { url -> (jsExecutor ?: throw BrowserNotReadyException()).loadPage(url) },
+                    { url -> (jsExecutor ?: throw BrowserNotReadyException()).loadWatchPage(url) },
                 )
                 val desc = withContext(Dispatchers.IO) {
                     extractor.describe(item.pageUrl.orEmpty(), fetch)
@@ -1388,8 +1389,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 val fetch = Fetcher(
                     client,
                     { url -> awaitChallengeClearance(url) },
-                    { url -> jsExecutor?.loadPage(url) },
-                    { url -> jsExecutor?.loadWatchPage(url) },
+                    { url -> (jsExecutor ?: throw BrowserNotReadyException()).loadPage(url) },
+                    { url -> (jsExecutor ?: throw BrowserNotReadyException()).loadWatchPage(url) },
                 )
                 val eps = withContext(Dispatchers.IO) { extractor.loadSeason(season, fetch) }
                 seasonEpisodes = seasonEpisodes + (num to eps)
@@ -1456,8 +1457,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 val fetch = Fetcher(
                     client,
                     { url -> awaitChallengeClearance(url) },
-                    { url -> jsExecutor?.loadPage(url) },
-                    { url -> jsExecutor?.loadWatchPage(url) },
+                    { url -> (jsExecutor ?: throw BrowserNotReadyException()).loadPage(url) },
+                    { url -> (jsExecutor ?: throw BrowserNotReadyException()).loadWatchPage(url) },
                 )
                 val title = _uiState.value.playlist.getOrNull(index)?.title.orEmpty()
                 val ep = EpisodeRef(ref.seasonNum, ref.epNum ?: 1, ref.pageUrl)
