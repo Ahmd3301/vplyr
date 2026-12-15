@@ -30,6 +30,10 @@ class PipSpinnerView(context: Context) : View(context) {
     private val sizeDp = 42f
 
     init {
+        // Start hidden: only actual buffering may show the spinner.
+        // (Default VISIBLE + no initial state sync left it spinning
+        // forever when PiP opened while already playing.)
+        visibility = View.GONE
         val s = dp(sizeDp).toInt()
         minimumWidth = s
         minimumHeight = s
