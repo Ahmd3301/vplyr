@@ -9,9 +9,14 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
+import android.text.TextPaint
 import kotlin.math.max
 import kotlin.math.min
 
+/**
+ * Port of Telegram's VideoForwardDrawable for PiP player.
+ * Shows the animated triple arrow `<<<` or `>>>` and seconds count when double tapped.
+ */
 class VideoForwardDrawable(context: Context) : Drawable() {
 
     private val density: Float = context.resources.displayMetrics.density
@@ -20,6 +25,12 @@ class VideoForwardDrawable(context: Context) : Drawable() {
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
+    }
+    private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = dp(11f)
+        textAlign = Paint.Align.CENTER
+        isFakeBoldText = true
     }
 
     private val path1 = Path()
@@ -30,8 +41,11 @@ class VideoForwardDrawable(context: Context) : Drawable() {
 
     var onAnimationEnd: (() -> Unit)? = null
 
+    private var timeSeconds: Int = 10
+    private var timeStr: String? = null
     private var playScaleFactor: Float = 0.55f
 
+    // Standard triangle points from Telegram: {10, 7, 26, 16, 10, 25}
     private val playPath = intArrayOf(10, 7, 26, 16, 10, 25)
 
     init {
@@ -39,7 +53,11 @@ class VideoForwardDrawable(context: Context) : Drawable() {
         for (a in 0 until playPath.size / 2) {
             val px = dp(playPath[a * 2].toFloat())
             val py = dp(playPath[a * 2 + 1].toFloat())
-            if (a == 0) path1.moveTo(px, py) else path1.lineTo(px, py)
+            if (a == 0) {
+                path1.moveTo(px, py)
+            } else {
+                path1.lineTo(px, py)
+            }
         }
         path1.close()
     }
@@ -48,6 +66,17 @@ class VideoForwardDrawable(context: Context) : Drawable() {
 
     fun setLeftSide(left: Boolean) {
         leftSide = left
+        startAnimation()
+    }
+
+    fun setTime(seconds: Int) {
+        timeSeconds = seconds
+        timeStr = "$seconds s"
+    }
+
+    fun addTime(seconds: Int) {
+        timeSeconds += seconds
+        timeStr = "$timeSeconds s"
         startAnimation()
     }
 
@@ -71,6 +100,7 @@ class VideoForwardDrawable(context: Context) : Drawable() {
             x += rect.width() / 4 + dp(10)
         }
 
+        // Background circular ripple
         canvas.save()
         canvas.clipRect(rect.left, rect.top, rect.right, rect.bottom)
 
@@ -89,6 +119,20 @@ class VideoForwardDrawable(context: Context) : Drawable() {
         )
         canvas.restore()
 
+        // Text (e.g. "10 s")
+        timeStr?.let { text ->
+            val textAlpha = if (animationProgress <= 0.7f) {
+                (255 * min(1.0f, animationProgress / 0.3f)).toInt()
+            } else {
+                (255 * (1.0f - (animationProgress - 0.7f) / 0.3f)).toInt()
+            }
+            textPaint.alpha = textAlpha
+            val textX = x + intrinsicWidth * (if (leftSide) -0.3f else 0.3f)
+            val textY = y + intrinsicHeight + dp(12f)
+            canvas.drawText(text, textX, textY, textPaint)
+        }
+
+        // Draw three chevron/arrow paths sequenced
         canvas.save()
         canvas.scale(playScaleFactor, playScaleFactor, x.toFloat(), y + intrinsicHeight / 2f)
         if (leftSide) {
@@ -96,6 +140,7 @@ class VideoForwardDrawable(context: Context) : Drawable() {
         }
         canvas.translate(x.toFloat(), y.toFloat())
 
+        // 1st arrow
         if (animationProgress <= 0.6f) {
             val a = if (animationProgress < 0.3f) {
                 min(255, (255 * (animationProgress / 0.2f)).toInt())
@@ -106,6 +151,7 @@ class VideoForwardDrawable(context: Context) : Drawable() {
             canvas.drawPath(path1, paint)
         }
 
+        // 2nd arrow
         canvas.translate(dp(14f), 0f)
         if (animationProgress in 0.15f..0.75f) {
             val prog = animationProgress - 0.15f
@@ -118,6 +164,7 @@ class VideoForwardDrawable(context: Context) : Drawable() {
             canvas.drawPath(path1, paint)
         }
 
+        // 3rd arrow
         canvas.translate(dp(14f), 0f)
         if (animationProgress in 0.3f..0.95f) {
             val prog = animationProgress - 0.3f
@@ -131,6 +178,7 @@ class VideoForwardDrawable(context: Context) : Drawable() {
         }
         canvas.restore()
 
+        // Step animation clock
         if (animating) {
             val now = System.currentTimeMillis()
             var dt = (now - lastAnimationTime)
@@ -138,10 +186,11 @@ class VideoForwardDrawable(context: Context) : Drawable() {
             lastAnimationTime = now
 
             if (animationProgress < 1.0f) {
-                animationProgress += dt / 800.0f
+                animationProgress += dt / 800.0f  // Telegram: 800ms cycle
                 if (animationProgress >= 1.0f) {
                     animationProgress = 0f
                     animating = false
+                    timeStr = null
                     onAnimationEnd?.invoke()
                 }
                 invalidateSelf()
@@ -151,6 +200,7 @@ class VideoForwardDrawable(context: Context) : Drawable() {
 
     override fun setAlpha(alpha: Int) {
         paint.alpha = alpha
+        textPaint.alpha = alpha
     }
 
     override fun setColorFilter(colorFilter: ColorFilter?) {
