@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.focus.FocusRequester
@@ -124,6 +125,10 @@ import com.vplyr.download.DownloadTask
 import com.vplyr.history.HistoryEntry
 import java.util.Locale
 import android.Manifest
+import androidx.annotation.RequiresApi
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.RenderEffect as AndroidRenderEffect
 import android.os.Build
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -145,6 +150,21 @@ fun MainScreen(vm: MainViewModel) {
     CompositionLocalProvider(LocalTokens provides tokens) {
         MainContent(vm, state)
     }
+}
+
+/**
+ * saturate(140%) from the reference .hdr::before, which Haze 1.4 cannot
+ * express (tints only, no color-filter API). Applied as a RenderEffect
+ * color filter on the scrim layer itself, so it saturates the blurred
+ * backdrop Haze draws into that layer. Lazily created and only read on
+ * API 32+ (where Haze enables blur by default), so older devices keep
+ * the plain fallback tint untouched.
+ */
+@RequiresApi(Build.VERSION_CODES.S_V2)
+private val ScrimSaturationEffect by lazy {
+    AndroidRenderEffect.createColorFilterEffect(
+        ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(1.4f) }),
+    ).asComposeRenderEffect()
 }
 
 /** .surf from the reference: translucent surface, 1px border, soft shadow. */
@@ -256,14 +276,20 @@ private fun Header(
         // backdrop-filter: saturate(140%) blur(10px);
         // background: linear-gradient(rgba(--sc,.95) 0%, .85 52%, .45 78%, 0 100%);
         // mask-image: linear-gradient(#000 66%, transparent 100%).
-        // Haze 1.4 cannot saturate (no color-filter API); blur, gradient tint
-        // and mask match exactly, noise 0. Fallback tint keeps the scrim
-        // readable below Android 12.
+        // Blur, gradient tint and mask match exactly, noise 0; the
+        // saturate(140%) is the graphicsLayer RenderEffect below (Haze 1.4
+        // has no color-filter API). Fallback tint keeps the scrim readable
+        // below Android 12.
         Box(
             Modifier
                 .fillMaxWidth()
                 .padding(horizontal = Dimens.gap)
                 .height(columnHeight + Dimens.gap)
+                .graphicsLayer {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S_V2) {
+                        renderEffect = ScrimSaturationEffect
+                    }
+                }
                 .hazeEffect(state = hazeState) {
                     blurRadius = 10.dp
                     noiseFactor = 0f
@@ -1079,7 +1105,7 @@ private fun SettingsPage(vm: MainViewModel, s: MainUiState) {
         }
         Spacer(Modifier.height(10.dp))
         Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
-            Text("vplyr 2.2.7", color = t.sub.copy(alpha = 0.7f), fontSize = 11.sp)
+            Text("vplyr 2.2.8", color = t.sub.copy(alpha = 0.7f), fontSize = 11.sp)
         }
     }
 }
