@@ -1105,7 +1105,7 @@ private fun SettingsPage(vm: MainViewModel, s: MainUiState) {
         }
         Spacer(Modifier.height(10.dp))
         Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
-            Text("vplyr 2.3.0", color = t.sub.copy(alpha = 0.7f), fontSize = 11.sp)
+            Text("vplyr 2.3.1", color = t.sub.copy(alpha = 0.7f), fontSize = 11.sp)
         }
     }
 }
