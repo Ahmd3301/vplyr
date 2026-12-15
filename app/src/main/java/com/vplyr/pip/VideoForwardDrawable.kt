@@ -24,10 +24,10 @@ class VideoForwardDrawable(context: Context) : Drawable() {
     private fun dp(v: Int): Int = (v * density + 0.5f).toInt()
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
+        color = 0xFFE6EAF0.toInt()
     }
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
+        color = 0xFFE6EAF0.toInt()
         textSize = dp(11f)
         textAlign = Paint.Align.CENTER
         isFakeBoldText = true

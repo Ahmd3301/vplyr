@@ -1,10 +1,11 @@
-<!-- Icon: Plyr 3.8.3 (MIT License), https://github.com/sampotts/plyr -->
+<!-- Unified PiP icon family (Plyr design language): 18-unit grid, glyph bounds 2..16,
+     2-unit arm/stroke thickness, 1-unit corner rounding, soft white #E6EAF0. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="36dp"
     android:height="36dp"
     android:viewportWidth="18"
     android:viewportHeight="18">
     <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M7.875,7.171L0,1v16l7.875,-6.171V17L18,9L7.875,1z"/>
+        android:fillColor="#FFE6EAF0"
+        android:pathData="M9,4Q9,3 9.735,3.678L14.765,8.322Q15.5,9 14.765,9.678L9.735,14.322Q9,15 9,14ZM2.5,4Q2.5,3 3.235,3.678L8.265,8.322Q9,9 8.265,9.678L3.235,14.322Q2.5,15 2.5,14Z"/>
 </vector>
