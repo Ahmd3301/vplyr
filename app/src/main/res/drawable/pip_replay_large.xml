@@ -1,17 +1,12 @@
-<!-- Unified PiP icon family (Plyr design language): 18-unit grid, glyph bounds 2..16,
-     2-unit arm/stroke thickness, 1-unit corner rounding, soft white #E6EAF0. -->
+<!-- Material Symbols Rounded (FILL 1, wght 400, GRAD 0, opsz 24): refresh.
+     Official google/material-design-icons symbols/web/refresh/materialsymbolsrounded/refresh_fill1_24px.svg
+     (Apache-2.0), rescaled 960 -> 24 grid, soft white #E6EAF0. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="48dp"
     android:height="48dp"
-    android:viewportWidth="18"
-    android:viewportHeight="18">
-    <path
-        android:strokeColor="#FFE6EAF0"
-        android:strokeWidth="2"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M6.676,4.015A5.5,5.5 0 1 1 13.985,6.676"/>
+    android:viewportWidth="24"
+    android:viewportHeight="24">
     <path
         android:fillColor="#FFE6EAF0"
-        android:pathData="M13.4,3.8L16,6.8L11.6,7.4Z"/>
+        android:pathData="M12,20q-3.35,0 -5.675,-2.325t-2.325,-5.675q0,-3.35 2.325,-5.675t5.675,-2.325q1.725,0 3.3,0.713T18,6.75v-1.75q0,-0.425 0.287,-0.713T19,4q0.425,0 0.713,0.287T20,5v5q0,0.425 -0.287,0.713T19,11H14q-0.425,0 -0.713,-0.287T13,10q0,-0.425 0.287,-0.713T14,9h3.2q-0.8,-1.4 -2.188,-2.2T12,6q-2.5,0 -4.25,1.75t-1.75,4.25q0,2.5 1.75,4.25t4.25,1.75q1.7,0 3.112,-0.863T17.3,14.825q0.2,-0.35 0.562,-0.487t0.738,-0.013q0.4,0.125 0.575,0.525t-0.025,0.75q-1.025,2 -2.925,3.2t-4.225,1.2Z"/>
 </vector>
