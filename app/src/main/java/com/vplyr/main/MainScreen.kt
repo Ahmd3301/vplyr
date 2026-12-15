@@ -82,7 +82,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.roundToPx
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
@@ -1088,7 +1087,7 @@ private fun SettingsPage(vm: MainViewModel, s: MainUiState) {
         }
         Spacer(Modifier.height(10.dp))
         Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
-            Text("vplyr 2.3.6", color = t.sub.copy(alpha = 0.7f), fontSize = 11.sp)
+            Text("vplyr 2.3.7", color = t.sub.copy(alpha = 0.7f), fontSize = 11.sp)
         }
     }
 }
