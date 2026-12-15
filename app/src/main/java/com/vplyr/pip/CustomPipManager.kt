@@ -466,7 +466,7 @@ class CustomPipManager private constructor(private val context: Context) {
                 }
             }
             clipToOutline = true
-            setBackgroundColor(Color.BLACK)
+            setBackgroundColor(Color.parseColor("#15181F"))
         }
 
         textureView = TextureView(context).apply {
@@ -672,6 +672,7 @@ class CustomPipManager private constructor(private val context: Context) {
                 val forward = e.x >= pipWidth * 0.5f
                 seekBy(if (forward) 10_000L else -10_000L)
                 videoForwardDrawable.setLeftSide(!forward)
+                videoForwardDrawable.setTime(10)
                 forwardOverlayView?.invalidate()
                 if (isControlsVisible) scheduleControlsHide()
                 return true
