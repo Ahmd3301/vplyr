@@ -1,11 +1,12 @@
-<!-- Unified PiP icon family (Plyr design language): 18-unit grid, glyph bounds 2..16,
-     2-unit arm/stroke thickness, 1-unit corner rounding, soft white #E6EAF0. -->
+<!-- Material Symbols Rounded (FILL 1, wght 400, GRAD 0, opsz 24): pause.
+     Official google/material-design-icons symbols/web/pause/materialsymbolsrounded/pause_fill1_24px.svg
+     (Apache-2.0), rescaled 960 -> 24 grid, soft white #E6EAF0. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="48dp"
     android:height="48dp"
-    android:viewportWidth="18"
-    android:viewportHeight="18">
+    android:viewportWidth="24"
+    android:viewportHeight="24">
     <path
         android:fillColor="#FFE6EAF0"
-        android:pathData="M5,2H7Q8,2 8,3V15Q8,16 7,16H5Q4,16 4,15V3Q4,2 5,2ZM11,2H13Q14,2 14,3V15Q14,16 13,16H11Q10,16 10,15V3Q10,2 11,2Z"/>
+        android:pathData="M16,19q-0.825,0 -1.413,-0.588T14,17v-10q0,-0.825 0.588,-1.413T16,5q0.825,0 1.413,0.588T18,7v10q0,0.825 -0.588,1.413T16,19Zm-8,0q-0.825,0 -1.413,-0.588T6,17v-10q0,-0.825 0.588,-1.413T8,5q0.825,0 1.413,0.588T10,7v10q0,0.825 -0.588,1.413T8,19Z"/>
 </vector>

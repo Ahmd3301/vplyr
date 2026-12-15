@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -81,6 +82,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.roundToPx
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
@@ -555,51 +557,39 @@ private fun CircleIconButton(
 @Composable
 private fun TabBar(vm: MainViewModel, s: MainUiState, pagerState: PagerState, hazeState: HazeState) {
     val t = LocalTokens.current
-    val density = LocalDensity.current
     val labels = listOf("Stream", "History", "Download")
-    var bounds by remember { mutableStateOf(listOf<androidx.compose.ui.geometry.Rect>()) }
 
-    Box(
+    BoxWithConstraints(
         Modifier
             .fillMaxWidth()
             .height(Dimens.tabBarHeight)
-            .surf(t, Dimens.tabBarRadius, hazeState),
+            .surf(t, Dimens.tabBarRadius, hazeState)
+            // Keep the sliding indicator inside the bar even while its
+            // graphicsLayer translates during a pager swipe.
+            .clip(RoundedCornerShape(Dimens.tabBarRadius)),
     ) {
-        // Sliding indicator. The pager position is read inside the draw phase
-        // only, so a swipe moves the pill without recomposing the screen on
-        // every pixel of drag.
-        if (bounds.size == 3) {
-            val base = remember(bounds) { bounds.maxOf { it.width } }
-            val leftState = remember(pagerState, bounds) {
-                derivedStateOf {
-                    val at = (pagerState.currentPage + pagerState.currentPageOffsetFraction).coerceIn(0f, 2f)
-                    val i0 = at.toInt().coerceIn(0, 2)
-                    val i1 = (i0 + 1).coerceAtMost(2)
-                    bounds[i0].left + (bounds[i1].left - bounds[i0].left) * (at - i0)
-                }
+        // Sliding indicator, positioned deterministically from the bar
+        // width (reference: 3px inner padding, 2px gap, radius 14) and
+        // clamped inside the bar, instead of measured tab bounds that
+        // could go stale and let the pill overflow the TabBar.
+        val inset = 3.dp
+        val gap = 2.dp
+        val tabWidth = (maxWidth - inset * 2 - gap * 2) / 3
+        val leftState = remember(pagerState, tabWidth) {
+            derivedStateOf {
+                val at = (pagerState.currentPage + pagerState.currentPageOffsetFraction).coerceIn(0f, 2f)
+                inset + (tabWidth + gap) * at
             }
-            val widthState = remember(pagerState, bounds) {
-                derivedStateOf {
-                    val at = (pagerState.currentPage + pagerState.currentPageOffsetFraction).coerceIn(0f, 2f)
-                    val i0 = at.toInt().coerceIn(0, 2)
-                    val i1 = (i0 + 1).coerceAtMost(2)
-                    bounds[i0].width + (bounds[i1].width - bounds[i0].width) * (at - i0)
-                }
-            }
-            Box(
-                Modifier
-                    .width(with(density) { base.toDp() })
-                    .fillMaxHeight()
-                    .padding(vertical = 3.dp)
-                    .graphicsLayer {
-                        translationX = leftState.value
-                        scaleX = if (base > 0f) widthState.value / base else 1f
-                        transformOrigin = TransformOrigin(0f, 0.5f)
-                    }
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(t.pill),
-            )
         }
+        Box(
+            Modifier
+                .offset { IntOffset(leftState.value.roundToPx(), 0) }
+                .width(tabWidth)
+                .fillMaxHeight()
+                .padding(vertical = 3.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(t.pill),
+        )
         Row(
             Modifier.fillMaxSize().padding(horizontal = 3.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -611,13 +601,6 @@ private fun TabBar(vm: MainViewModel, s: MainUiState, pagerState: PagerState, ha
                     Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .onGloballyPositioned { coords ->
-                            val rect = coords.boundsInParent()
-                            bounds = bounds.toMutableList().also {
-                                while (it.size <= index) it.add(rect)
-                                it[index] = rect
-                            }
-                        }
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                             vm.setTab(index)
                         },
@@ -1105,7 +1088,7 @@ private fun SettingsPage(vm: MainViewModel, s: MainUiState) {
         }
         Spacer(Modifier.height(10.dp))
         Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
-            Text("vplyr 2.3.5", color = t.sub.copy(alpha = 0.7f), fontSize = 11.sp)
+            Text("vplyr 2.3.6", color = t.sub.copy(alpha = 0.7f), fontSize = 11.sp)
         }
     }
 }
