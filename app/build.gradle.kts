@@ -14,8 +14,8 @@ android {
         applicationId = "com.vplyr"
         minSdk = 26
         targetSdk = 35
-        versionCode = 31
-        versionName = "2.2.8"
+        versionCode = 32
+        versionName = "2.2.9"
     }
 
     // Release key lives outside the project. The password is read from a file

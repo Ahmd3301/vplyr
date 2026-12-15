@@ -160,7 +160,7 @@ fun MainScreen(vm: MainViewModel) {
  * API 32+ (where Haze enables blur by default), so older devices keep
  * the plain fallback tint untouched.
  */
-@RequiresApi(Build.VERSION_CODES.S_V2)
+@get:RequiresApi(Build.VERSION_CODES.S_V2)
 private val ScrimSaturationEffect by lazy {
     AndroidRenderEffect.createColorFilterEffect(
         ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(1.4f) }),
@@ -1105,7 +1105,7 @@ private fun SettingsPage(vm: MainViewModel, s: MainUiState) {
         }
         Spacer(Modifier.height(10.dp))
         Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
-            Text("vplyr 2.2.8", color = t.sub.copy(alpha = 0.7f), fontSize = 11.sp)
+            Text("vplyr 2.2.9", color = t.sub.copy(alpha = 0.7f), fontSize = 11.sp)
         }
     }
 }
