@@ -1,9 +1,10 @@
+<!-- Icon: Plyr 3.8.3 (MIT License), https://github.com/sampotts/plyr -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="48dp"
     android:height="48dp"
-    android:viewportWidth="48"
-    android:viewportHeight="48">
+    android:viewportWidth="18"
+    android:viewportHeight="18">
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M15.5,12h3.5q2,0 2,2v20q0,2 -2,2h-3.5q-2,0 -2,-2V14q0,-2 2,-2zm13,0H32q2,0 2,2v20q0,2 -2,2h-3.5q-2,0 -2,-2V14q0,-2 2,-2z"/>
+        android:pathData="M6,1H3c-0.6,0 -1,0.4 -1,1v14c0,0.6 0.4,1 1,1h3c0.6,0 1,-0.4 1,-1V2c0,-0.6 -0.4,-1 -1,-1zM12,1c-0.6,0 -1,0.4 -1,1v14c0,0.6 0.4,1 1,1h3c0.6,0 1,-0.4 1,-1V2c0,-0.6 -0.4,-1 -1,-1z"/>
 </vector>
