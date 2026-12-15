@@ -327,11 +327,17 @@ class CustomPipManager private constructor(private val context: Context) {
                     scheduleControlsHide()
                 }
                 updatePlayPauseState()
+                updateSpinnerVisibility()
             }
         }
         pipPlayerListener = listener
         player?.addListener(listener)
 
+        // Sync controls/spinner with the player's current state right away:
+        // entering PiP while already playing fires no state-change event,
+        // so without this the spinner kept its initial visibility.
+        updatePlayPauseState()
+        updateSpinnerVisibility()
         updateProgressNow()
         windowView?.post { updateProgressNow() }
 
@@ -544,6 +550,7 @@ class CustomPipManager private constructor(private val context: Context) {
                         p.play()
                     }
                     updatePlayPauseState()
+                    updateSpinnerVisibility()
                 }
                 scheduleControlsHide()
             }
@@ -853,9 +860,8 @@ class CustomPipManager private constructor(private val context: Context) {
             val t = p.currentPosition + deltaMs
             val target = if (dur == C.TIME_UNSET) t.coerceAtLeast(0) else t.coerceIn(0, dur)
             p.seekTo(target)
-            // transient spinner 750ms
-            spinnerView?.setVisible(true)
-            playPauseButton?.alpha = 0f
+            // No forced spinner: it shows only if the seek actually
+            // buffers (state events + periodic sync drive visibility).
             mainHandler.removeCallbacks(spinnerHideRunnable)
             mainHandler.postDelayed(spinnerHideRunnable, 750)
         }
@@ -864,6 +870,7 @@ class CustomPipManager private constructor(private val context: Context) {
     private fun updateProgressNow() {
         val p = player ?: return
         if (!isWindowAdded) return
+        updateSpinnerVisibility()
         val dur = p.duration
         if (dur == C.TIME_UNSET || dur <= 0) {
             progressView?.setLive(true)
