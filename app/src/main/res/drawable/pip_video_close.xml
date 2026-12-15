@@ -1,12 +1,11 @@
+<!-- Close icon designed in the Plyr 3.8.3 icon family style (MIT): 18-unit viewport,
+     2-unit bar weight and 1-unit corner rounding matching plyr-pause/enter-fullscreen. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
+    android:viewportWidth="18"
+    android:viewportHeight="18">
     <path
-        android:fillColor="#00000000"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="2.2"
-        android:strokeLineCap="square"
-        android:pathData="M3.6,3.6L20.4,20.4M20.4,3.6L3.6,20.4"/>
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M1.593,3.007L14.993,16.407A1,1 0 0,1 16.407,14.993L3.007,1.593A1,1 0 0,1 1.593,3.007zM14.993,1.593L1.593,14.993A1,1 0 0,1 3.007,16.407L16.407,3.007A1,1 0 0,1 14.993,1.593z"/>
 </vector>
