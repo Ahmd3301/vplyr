@@ -19,6 +19,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
 import androidx.media3.exoplayer.drm.DrmSessionManager
 import androidx.media3.exoplayer.drm.FrameworkMediaDrm
+import androidx.media3.exoplayer.drm.HttpMediaDrmCallback
 import androidx.media3.exoplayer.drm.LocalMediaDrmCallback
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -189,6 +190,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     .setUuidAndExoMediaDrmProvider(C.CLEARKEY_UUID, FrameworkMediaDrm.DEFAULT_PROVIDER)
                     .setPlayClearSamplesWithoutKeys(true)
                     .build(LocalMediaDrmCallback(jwk))
+            } else if (drmConfiguration?.scheme == C.CLEARKEY_UUID &&
+                (licenseUri.startsWith("https://") || licenseUri.startsWith("http://"))
+            ) {
+                // ClearKey license server declared in the manifest (Laurl):
+                // POST the CDM challenge there, same as browser players do.
+                DefaultDrmSessionManager.Builder()
+                    .setUuidAndExoMediaDrmProvider(C.CLEARKEY_UUID, FrameworkMediaDrm.DEFAULT_PROVIDER)
+                    .setPlayClearSamplesWithoutKeys(true)
+                    .build(HttpMediaDrmCallback(licenseUri, dataSourceFactory))
             } else {
                 DrmSessionManager.DRM_UNSUPPORTED
             }
@@ -435,10 +445,43 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     .setLicenseUri(licenseUri)
                     .build(),
             )
+        } else if (!offline && probedType == MimeTypes.APPLICATION_MPD) {
+            // No keys in the link: use the ClearKey license URL (Laurl) the
+            // manifest itself declares, when it declares one.
+            fetchManifestLaurl(media.uri, item)?.let { laurl ->
+                builder.setDrmConfiguration(
+                    MediaItem.DrmConfiguration.Builder(C.CLEARKEY_UUID)
+                        .setLicenseUri(laurl)
+                        .build(),
+                )
+            }
         }
 
         return builder.build()
     }
+
+
+    private suspend fun fetchManifestLaurl(uri: String, item: PlaylistItem): String? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val conn = (URL(uri).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 4000
+                    readTimeout = 5000
+                    instanceFollowRedirects = true
+                    item.userAgent?.takeIf { it.isNotBlank() }?.let { setRequestProperty("User-Agent", it) }
+                    item.referer?.takeIf { it.isNotBlank() }?.let { setRequestProperty("Referer", it) }
+                    item.headers.forEach { (k, v) -> setRequestProperty(k, v) }
+                }
+                try {
+                    if (conn.responseCode !in 200..299) return@runCatching null
+                    val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    Regex("""Laurl[^>]*>([^<]+)<""").find(body)?.groupValues?.get(1)
+                        ?.replace("&amp;", "&")?.trim()?.takeIf { it.startsWith("http") }
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrNull()
+        }
 
     /**
      * Some DASH bots encode the ClearKey kid differently than the manifest
