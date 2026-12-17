@@ -250,6 +250,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private var lastRequestedIndex: Int = 0
     private var extractionJob: Job? = null
     private var directLoadJob: Job? = null
+    // Automatic recovery when signed variant/segment links are invalidated
+    // (e.g. Flash Bot /killlinks or ban-epoch rotation): re-request the
+    // original master link for fresh variant links and resume. Bounded:
+    // at most 3 attempts per minute, with backoff, never a loop.
+    private var recoveryJob: Job? = null
+    private val recoveryAttemptTimesMs = mutableListOf<Long>()
     private var loadGeneration: Int = 0
     // One in-flight challenge request, coalesced: concurrent callers await
     // the same solve instead of orphaning each other's deferred. The failure
@@ -312,6 +318,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            if (tryAutoRecover(error)) return
             val message = extractDetailedErrorMessage(error)
             _uiState.update { it.copy(errorMessage = message) }
         }
@@ -340,6 +347,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         loadGeneration++
         directLoadJob?.cancel()
         directLoadJob = null
+        recoveryJob?.cancel()
+        recoveryJob = null
+        recoveryAttemptTimesMs.clear()
         com.vplyr.download.OfflineCache.registerOfflineUris(
             items.filter { it.offlineKind != null }.map { it.src },
         )
@@ -842,6 +852,89 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         nextYoutubeRequestId()
         _uiState.update { it.copy(errorMessage = Redact.text(message), hasValidPlaylist = false) }
     }
+
+    /**
+     * Signed-link recovery: a 401/403 on a variant/segment/key request
+     * usually means the shared links were invalidated (bot /killlinks or
+     * ban-epoch rotation) while the personal master link is still valid.
+     * Re-request the master for fresh variant links and resume at the
+     * current position (live edge for live). Returns false — showing the
+     * normal error — when the master itself is refused (banned/expired
+     * personal link), the item is not a direct stream, or the attempt
+     * budget (3 per minute) is exhausted.
+     */
+    private fun tryAutoRecover(error: PlaybackException): Boolean {
+        var responseCode: Int? = null
+        var failingUri: String? = null
+        var current: Throwable? = error
+        while (current != null) {
+            if (current is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
+                responseCode = current.responseCode
+                failingUri = current.dataSpec.uri.toString()
+            }
+            current = current.cause
+        }
+        if (responseCode != 401 && responseCode != 403) return false
+        val index = player.currentMediaItemIndex
+        val item = _uiState.value.playlist.getOrNull(index) ?: return false
+        if (item.isYoutubeItem() || item.isExtractorItem() || item.offlineKind != null) return false
+        if (!item.src.startsWith("http")) return false
+        // The master itself was refused: personal link banned/expired.
+        val masterUri = parseMediaSource(item).uri
+        if (failingUri != null && failingUri == masterUri) return false
+        if (recoveryJob?.isActive == true) return true
+        val now = System.currentTimeMillis()
+        recoveryAttemptTimesMs.removeAll { now - it > 60_000 }
+        if (recoveryAttemptTimesMs.size >= 3) return false
+        recoveryAttemptTimesMs.add(now)
+        val attempt = recoveryAttemptTimesMs.size
+        val resumePositionMs = player.currentPosition.coerceAtLeast(0L)
+        val wasLive = item.live || player.isCurrentMediaItemLive
+        val shouldPlay = player.playWhenReady
+        val generation = loadGeneration
+        _uiState.update { it.copy(errorMessage = null, isBuffering = true) }
+        showTransientBuffering()
+        recoveryJob = viewModelScope.launch {
+            delay(1_000L * attempt)
+            if (generation != loadGeneration) return@launch
+            // If the master itself now refuses us, stop with the real error.
+            val masterCode = withContext(Dispatchers.IO) { probeMasterStatus(item, masterUri) }
+            if (generation != loadGeneration) return@launch
+            if (masterCode == 401 || masterCode == 403) {
+                _uiState.update {
+                    it.copy(errorMessage = extractDetailedErrorMessage(error), isBuffering = false)
+                }
+                return@launch
+            }
+            val mediaItem = withContext(Dispatchers.IO) { buildDirectMediaItem(item) }
+            if (generation != loadGeneration) return@launch
+            if (index !in 0 until player.mediaItemCount) return@launch
+            player.replaceMediaItem(index, mediaItem)
+            if (wasLive) player.seekToDefaultPosition(index)
+            else player.seekTo(index, resumePositionMs)
+            player.prepare()
+            player.playWhenReady = shouldPlay
+        }
+        return true
+    }
+
+    /** Status of the original master link, or null on network failure. */
+    private fun probeMasterStatus(item: PlaylistItem, masterUri: String): Int? =
+        runCatching {
+            val conn = (URL(masterUri).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 4000
+                readTimeout = 5000
+                instanceFollowRedirects = true
+                item.userAgent?.takeIf { it.isNotBlank() }?.let { setRequestProperty("User-Agent", it) }
+                item.referer?.takeIf { it.isNotBlank() }?.let { setRequestProperty("Referer", it) }
+                item.headers.forEach { (k, v) -> setRequestProperty(k, v) }
+            }
+            try {
+                conn.responseCode
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
 
     /**
      * Turns a PlaybackException into a short, safe line: error code, stream
