@@ -118,7 +118,7 @@ object MpdParser {
         var out = tpl.replace("\$RepresentationID\$", repId)
             .replace("\$Bandwidth\$", bandwidth.toString())
             .replace("\$Time\$", time.toString())
-        out = Regex("""\$Number%(0\d+)d\$""").replace(out) {
+        out = Regex("""\${'$'}Number%(0\d+)d\${'$'}""").replace(out) {
             number.toString().padStart(it.groupValues[1].toInt(), '0')
         }
         return out.replace("\$Number\$", number.toString()).replace("\$\$", "\$")
