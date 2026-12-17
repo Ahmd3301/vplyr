@@ -116,7 +116,7 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
-import com.vplyr.download.dash.DashDownloadCard
+import com.vplyr.download.dash.DashDownloadState
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
@@ -878,6 +878,32 @@ private fun HistoryRow(vm: MainViewModel, entry: HistoryEntry) {
     }
 }
 
+/** ClearKey download progress, inline in the downloads list (no own button). */
+@Composable
+private fun DashProgressCard() {
+    val state = DashDownloadState.state.collectAsState().value
+    if (!state.running && state.finishedPath == null && state.error == null) return
+    val t = LocalTokens.current
+    SetCard {
+        SetTitle("ClearKey download")
+        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
+            if (state.running) {
+                ProgressTrack(state.progress)
+                Spacer(Modifier.height(6.dp))
+            }
+            Text(
+                state.error ?: state.message.ifBlank { state.phase + " " + state.done + "/" + state.total },
+                color = if (state.error != null) t.err else t.sub,
+                fontSize = 12.sp,
+            )
+            if (state.swappedKeys) {
+                Text("Keys were swapped automatically", color = t.sub, fontSize = 11.sp)
+            }
+        }
+    }
+    Spacer(Modifier.height(10.dp))
+}
+
 @Composable
 private fun DownloadPage(vm: MainViewModel, s: MainUiState) {
     val tasks = vm.engine.tasks.collectAsState().value
@@ -898,8 +924,7 @@ private fun DownloadPage(vm: MainViewModel, s: MainUiState) {
             .padding(horizontal = Dimens.gap)
             .padding(top = Dimens.gap, bottom = 18.dp),
     ) {
-        DashDownloadCard()
-        Spacer(Modifier.height(10.dp))
+        DashProgressCard()
         if (tasks.isEmpty()) {
             SetCard {
                 SetTitle("Downloads")
@@ -1643,15 +1668,24 @@ private fun bytes(value: Long): String {
 }
 
 /**
- * The download options sheet: video quality, audio track, subtitles with an off
- * option, then the queue. Rows come from the same prepared stream that builds
- * the DownloadRequest, so what is listed is exactly what gets downloaded.
+ * The download sheet, integrated with the app's Download button: episode
+ * first (series links), then quality, then audio, then subtitles, then
+ * Download. ClearKey DASH and Media3 streams share this same sheet.
  */
 @Composable
 private fun DownloadOptionsSheet(vm: MainViewModel, pending: MainViewModel.PendingDownload) {
     val t = LocalTokens.current
     val options = pending.options
     val selection = pending.selection
+    val steps = buildList {
+        if (pending.episodesLoading || pending.episodes.isNotEmpty()) add("Episode")
+        if (options.video.isNotEmpty()) add("Quality")
+        if (options.audio.isNotEmpty()) add("Audio")
+        if (options.text.isNotEmpty()) add("Subtitles")
+    }
+    val stepIndex = pending.step.coerceIn(0, (steps.size - 1).coerceAtLeast(0))
+    val step = steps.getOrNull(stepIndex)
+    val isLast = stepIndex >= steps.size - 1
     Box(
         Modifier
             .fillMaxSize()
@@ -1670,12 +1704,12 @@ private fun DownloadOptionsSheet(vm: MainViewModel, pending: MainViewModel.Pendi
                 .navigationBarsPadding()
                 .padding(horizontal = Dimens.gap)
                 .padding(top = 14.dp, bottom = 14.dp)
-                .heightIn(max = 520.dp)
+                .heightIn(max = 560.dp)
                 .verticalScroll(rememberScrollState())
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
         ) {
             Text(
-                "Download",
+                "Download" + if (step != null) " - " + step else "",
                 color = t.tx,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -1688,16 +1722,27 @@ private fun DownloadOptionsSheet(vm: MainViewModel, pending: MainViewModel.Pendi
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 2.dp),
             )
-
-            if (pending.episodesLoading) {
+            if (steps.size > 1) {
                 Text(
-                    "Reading episodes...",
+                    steps.joinToString("  >  "),
                     color = t.sub,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(top = 12.dp),
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(top = 6.dp),
                 )
-            } else if (pending.episodes.size > 1) {
-                OptionSection("Episode") {
+            }
+
+            when {
+                pending.episodesLoading && step == "Episode" -> Text(
+                    "Reading episodes...",
+                    color = t.sub, fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 14.dp),
+                )
+                pending.resolving && options.video.isEmpty() && options.audio.isEmpty() -> Text(
+                    "Reading available tracks...",
+                    color = t.sub, fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 14.dp),
+                )
+                step == "Episode" -> OptionSection("Episode") {
                     pending.episodes.take(80).forEachIndexed { index, episode ->
                         OptionRow(
                             label = episode.label,
@@ -1707,26 +1752,7 @@ private fun DownloadOptionsSheet(vm: MainViewModel, pending: MainViewModel.Pendi
                         )
                     }
                 }
-            }
-            pending.episodeError?.let { message ->
-                Text(
-                    message,
-                    color = t.err,
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(top = 10.dp),
-                )
-            }
-            if (pending.resolving) {
-                Text(
-                    "Resolving the stream...",
-                    color = t.sub,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(top = 10.dp),
-                )
-            }
-
-            if (options.video.size > 1) {
-                OptionSection("Video") {
+                step == "Quality" -> OptionSection("Quality") {
                     options.video.forEachIndexed { index, choice ->
                         OptionRow(
                             label = choice.label,
@@ -1736,9 +1762,7 @@ private fun DownloadOptionsSheet(vm: MainViewModel, pending: MainViewModel.Pendi
                         )
                     }
                 }
-            }
-            if (options.audio.size > 1) {
-                OptionSection("Audio") {
+                step == "Audio" -> OptionSection("Audio") {
                     options.audio.forEachIndexed { index, choice ->
                         OptionRow(
                             label = choice.label,
@@ -1748,9 +1772,7 @@ private fun DownloadOptionsSheet(vm: MainViewModel, pending: MainViewModel.Pendi
                         )
                     }
                 }
-            }
-            if (options.text.isNotEmpty()) {
-                OptionSection("Subtitles") {
+                step == "Subtitles" -> OptionSection("Subtitles") {
                     OptionRow(
                         label = "Off",
                         detail = "",
@@ -1767,6 +1789,21 @@ private fun DownloadOptionsSheet(vm: MainViewModel, pending: MainViewModel.Pendi
                     }
                 }
             }
+            pending.episodeError?.let { message ->
+                Text(
+                    message,
+                    color = t.err,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(top = 10.dp),
+                )
+            }
+            if (pending.resolving && step == "Episode" && !pending.episodesLoading) {
+                Text(
+                    "Resolving the stream...",
+                    color = t.sub, fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 10.dp),
+                )
+            }
 
             Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(
@@ -1777,11 +1814,14 @@ private fun DownloadOptionsSheet(vm: MainViewModel, pending: MainViewModel.Pendi
                         .background(t.bg)
                         .border(1.dp, t.bd, RoundedCornerShape(10.dp))
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                            vm.dismissDownloadOptions()
+                            if (stepIndex > 0) vm.backDownloadStep() else vm.dismissDownloadOptions()
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("Cancel", color = t.sub, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        if (stepIndex > 0) "Back" else "Cancel",
+                        color = t.sub, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                    )
                 }
                 Box(
                     Modifier
@@ -1791,11 +1831,23 @@ private fun DownloadOptionsSheet(vm: MainViewModel, pending: MainViewModel.Pendi
                         .background(t.pill)
                         .border(1.dp, t.bd, RoundedCornerShape(10.dp))
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                            vm.confirmPendingDownload()
+                            when {
+                                pending.episodesLoading || pending.resolving -> Unit
+                                step == "Episode" -> vm.confirmPendingDownload()
+                                !isLast -> vm.nextDownloadStep()
+                                else -> vm.confirmPendingDownload()
+                            }
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("Download", color = t.p1, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        when {
+                            pending.episodesLoading || pending.resolving -> "Please wait"
+                            isLast -> "Download"
+                            else -> "Next"
+                        },
+                        color = t.p1, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
         }

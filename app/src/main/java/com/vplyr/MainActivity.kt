@@ -260,17 +260,20 @@ class MainActivity : ComponentActivity() {
             // the Settings configuration and opens the player episode list.
             val ostoraId = DeepLinkParser.parseOstoraId(uri.getQueryParameter("ostora"))
             if (ostoraId != null) {
-                viewModel.loadPlaylist(
-                    listOf(
-                        com.vplyr.player.PlaylistItem(
-                            title = "الأسطورة",
-                            src = "",
-                            extractor = "ostora",
-                            pageUrl = ostoraId,
-                        ),
-                    ),
+                val item = com.vplyr.player.PlaylistItem(
+                    title = "الأسطورة",
+                    src = "",
+                    extractor = "ostora",
+                    pageUrl = ostoraId,
                 )
-                mainViewModel.enterPlayer()
+                if (wantsDownload) {
+                    // Bot download links (?dl=1 -> mode=download) must open the
+                    // episode list to pick an episode, never the player.
+                    mainViewModel.downloadDeepLinkItem(item)
+                } else {
+                    viewModel.loadPlaylist(listOf(item))
+                    mainViewModel.enterPlayer()
+                }
                 return
             }
             when (val result = DeepLinkParser.parse(uri.getQueryParameter("data"))) {
@@ -304,7 +307,48 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        // The bot's https bridge may land here with dl=1 instead of redirecting.
+        // The bot's https bridge (/w/<id>?dl=1) may land here instead of
+        // redirecting: read its vplyr:// target and route exactly like it,
+        // so download links open the episode list, not the player.
+        if ((uri.scheme == "http" || uri.scheme == "https") &&
+            Regex("/w/\\d+").matches(uri.path.orEmpty())
+        ) {
+            val bridge = uri.toString()
+            lifecycleScope.launch {
+                val html = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching {
+                        java.net.URL(bridge).openConnection().apply {
+                            connectTimeout = 15000; readTimeout = 15000
+                        }.getInputStream().bufferedReader().readText()
+                    }.getOrNull()
+                }
+                val ostoraId = html?.let {
+                    Regex("ostora=(\\d+)").find(it)?.groupValues?.get(1)
+                }
+                val title = html?.let {
+                    Regex("<title>([^<]+)</title>").find(it)?.groupValues?.get(1)?.trim()
+                }
+                if (ostoraId != null) {
+                    val item = com.vplyr.player.PlaylistItem(
+                        title = title?.ifBlank { null } ?: "الأسطورة",
+                        src = "",
+                        extractor = "ostora",
+                        pageUrl = ostoraId,
+                    )
+                    if (wantsDownload || html.contains("mode=download")) {
+                        mainViewModel.downloadDeepLinkItem(item)
+                    } else {
+                        viewModel.loadPlaylist(listOf(item))
+                        mainViewModel.enterPlayer()
+                    }
+                } else {
+                    mainViewModel.showMain()
+                    viewModel.setError(getString(R.string.error_invalid_link))
+                }
+            }
+            return
+        }
+
         if ((uri.scheme == "http" || uri.scheme == "https") && wantsDownload) {
             mainViewModel.downloadDirectUrl(uri.toString())
             return

@@ -7,10 +7,15 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.vplyr.download.DownloadKind
 import com.vplyr.download.DownloadOptions
 import com.vplyr.download.DownloadSelection
 import com.vplyr.download.DownloadEngine
 import com.vplyr.download.DownloadTask
+import com.vplyr.download.TrackChoice
+import com.vplyr.download.dash.DashDownloadService
+import com.vplyr.download.dash.DashDownloader
+import com.vplyr.download.dash.DashManifest
 import com.vplyr.history.HistoryEntry
 import com.vplyr.history.HistoryStore
 import com.vplyr.pip.PipEnvironment
@@ -435,23 +440,130 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // --------------------------------------------------------------- downloads
 
+
+    private fun taskHeaders(task: DownloadTask): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        if (task.referer.isNotBlank()) out["Referer"] = task.referer
+        if (task.userAgent.isNotBlank()) out["User-Agent"] = task.userAgent
+        out.putAll(buildHeaders(task.origin, task.extraHeaders))
+        return out
+    }
+
+    private fun dashOptions(manifest: DashManifest): DownloadOptions {
+        fun choices(tracks: List<com.vplyr.download.dash.DashTrack>) =
+            tracks.mapIndexed { index, track ->
+                TrackChoice(index, 0, track.label, track.segmentUrls.size.toString() + " segments")
+            }
+        val video = manifest.video.mapIndexed { index, track -> index to track }
+            .sortedByDescending { it.second.bandwidth }
+            .map { (index, track) ->
+                TrackChoice(index, 0, track.label, track.segmentUrls.size.toString() + " segments")
+            }
+        return DownloadOptions(video = video, audio = choices(manifest.audio), text = choices(manifest.subtitles))
+    }
+
+    /**
+     * One entry for every Download press: a ClearKey DASH stream is probed
+     * with the DASH engine and its qualities/audio/subtitles fill the same
+     * options sheet; everything else keeps the Media3 path.
+     */
+    private fun prepareDownload(
+        task: DownloadTask,
+        base: PendingDownload? = null,
+        onTrivial: () -> Unit,
+    ) {
+        val cleanUrl = task.url.substringBefore("###")
+        val suffix = task.url.substringAfter("###", "")
+        val suffixPair = suffix.split(":").map { it.trim() }.filter { it.isNotEmpty() }
+        val effective = task.copy(
+            url = cleanUrl,
+            drmKid = task.drmKid.ifBlank { suffixPair.getOrNull(1).orEmpty() },
+            drmKey = task.drmKey.ifBlank { suffixPair.getOrNull(0).orEmpty() },
+        )
+        val hasKey = effective.drmKey.isNotBlank() || effective.drmKid.isNotBlank()
+        if (effective.kind == DownloadKind.DASH || cleanUrl.contains(".mpd", ignoreCase = true)) {
+            viewModelScope.launch {
+                val manifest = runCatching {
+                    DashDownloader(getApplication()).fetchManifest(cleanUrl, taskHeaders(effective))
+                }.getOrNull()
+                val isClearKey = manifest != null &&
+                    (hasKey || manifest.defaultKidHex != null || manifest.laurl != null)
+                if (manifest != null && isClearKey && !manifest.hasWidevineOnly) {
+                    val options = dashOptions(manifest)
+                    _pending.value = (base ?: PendingDownload(task = effective, options = options)).copy(
+                        task = effective,
+                        options = options,
+                        selection = DownloadSelection(
+                            video = 0,
+                            audio = 0,
+                            text = if (options.text.isNotEmpty()) 0 else -1,
+                        ),
+                        resolving = false,
+                        episodeError = null,
+                        dashManifest = manifest,
+                        step = base?.step ?: 0,
+                    )
+                    return@launch
+                }
+                if (hasKey) {
+                    _pending.value = null
+                    _ui.value = _ui.value.copy(
+                        message = "Could not read this ClearKey stream. Check the link and key.",
+                    )
+                    return@launch
+                }
+                prepareMedia3(effective, base, onTrivial)
+            }
+            return
+        }
+        prepareMedia3(effective, base, onTrivial)
+    }
+
+    private fun prepareMedia3(task: DownloadTask, base: PendingDownload?, onTrivial: () -> Unit) {
+        engine.prepareOptions(
+            task = task,
+            onReady = { options ->
+                if (options.isTrivial && base == null) {
+                    onTrivial()
+                } else {
+                    _pending.value = (base ?: PendingDownload(task = task, options = options)).copy(
+                        task = task,
+                        options = options,
+                        resolving = false,
+                        episodeError = null,
+                        dashManifest = null,
+                    )
+                    if (options.isTrivial) queuePending()
+                }
+            },
+            onError = { message ->
+                if (base != null) {
+                    _pending.value = base.copy(task = task, options = DownloadOptions(), resolving = false)
+                    queuePending()
+                } else {
+                    engine.enqueueTask(task)
+                    _ui.value = _ui.value.copy(message = "Added to downloads (" + message.take(80) + ")")
+                }
+            },
+        )
+    }
+
     /** A deep link that carries an extractor page: episodes first, then tracks. */
     fun downloadDeepLinkItem(item: PlaylistItem) {
         if (item.extractor.isNullOrBlank() || item.pageUrl.isNullOrBlank()) {
             _ui.value = _ui.value.copy(tab = 2, message = "Reading available tracks")
             _screen.value = Screen.MAIN
-            val task = engine.buildTask(title = item.title, url = item.src)
-            engine.prepareOptions(
-                task = task,
-                onReady = { options ->
-                    _pending.value = PendingDownload(task = task, options = options)
-                    if (options.isTrivial) queuePending()
-                },
-                onError = {
-                    engine.enqueueTask(task)
-                    _ui.value = _ui.value.copy(message = "Added to downloads")
-                },
+            val task = engine.buildTask(
+                title = item.title, url = item.src,
+                referer = item.referer.orEmpty(), userAgent = item.userAgent.orEmpty(),
+                drmKey = item.drmKey.orEmpty(), drmKid = item.drmKid.orEmpty(),
             )
+            _pending.value = PendingDownload(task = task, options = DownloadOptions(), resolving = true)
+            prepareDownload(task) {
+                _pending.value = null
+                engine.enqueueTask(task)
+                _ui.value = _ui.value.copy(message = "Added to downloads")
+            }
             return
         }
         downloadFromItem(item)
@@ -473,21 +585,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
         _ui.value = _ui.value.copy(tab = 2, message = "Reading available tracks")
         _screen.value = Screen.MAIN
-        engine.prepareOptions(
-            task = task,
-            onReady = { options ->
-                if (options.isTrivial) {
-                    engine.enqueueTask(task)
-                    _ui.value = _ui.value.copy(message = "Added to downloads")
-                } else {
-                    _pending.value = PendingDownload(task = task, options = options)
-                }
-            },
-            onError = {
-                engine.enqueueTask(task)
-                _ui.value = _ui.value.copy(message = "Added to downloads")
-            },
-        )
+        _pending.value = PendingDownload(task = task, options = DownloadOptions(), resolving = true)
+        prepareDownload(task) {
+            _pending.value = null
+            engine.enqueueTask(task)
+            _ui.value = _ui.value.copy(message = "Added to downloads")
+        }
     }
 
     /** An https bridge link that carries dl=1: download that URL directly. */
@@ -508,6 +611,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val episodeError: String? = null,
         val resolving: Boolean = false,
         val item: PlaylistItem? = null,
+        /** Set when this download runs on the ClearKey DASH engine. */
+        val dashManifest: DashManifest? = null,
+        /** Sheet step: episode, then quality, then audio, then subtitles. */
+        val step: Int = 0,
     ) {
         val chosenEpisode: PlayerViewModel.EpisodeOption? get() = episodes.getOrNull(episodeIndex)
         val needsEpisodeChoice: Boolean get() = episodes.size > 1
@@ -538,23 +645,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             drmKid = if (s.drm == DrmKind.CLEARKEY) s.drmKid.trim() else "",
         )
         _ui.value = _ui.value.copy(tab = 2, message = "Reading available tracks")
-        engine.prepareOptions(
-            task = task,
-            onReady = { options ->
-                if (options.isTrivial) {
-                    engine.enqueueTask(task)
-                    _ui.value = _ui.value.copy(message = "Added to downloads")
-                } else {
-                    _pending.value = PendingDownload(task = task, options = options)
-                }
-            },
-            onError = { message ->
-                // The sheet is a convenience, not a gate: if the tracks cannot be
-                // read, queue the stream anyway and let Media3's own error show.
-                engine.enqueueTask(task)
-                _ui.value = _ui.value.copy(message = "Added to downloads (" + message.take(80) + ")")
-            },
-        )
+        // The sheet opens at once: quality first, then audio, then download.
+        _pending.value = PendingDownload(task = task, options = DownloadOptions(), resolving = true)
+        prepareDownload(task) {
+            _pending.value = null
+            engine.enqueueTask(task)
+            _ui.value = _ui.value.copy(message = "Added to downloads")
+        }
     }
 
     /**
@@ -625,17 +722,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     drmKey = spec.drmKey,
                     drmKid = spec.drmKid,
                 )
-                engine.prepareOptions(
-                    task = task,
-                    onReady = { options ->
-                        _pending.value = base.copy(task = task, options = options, resolving = false, episodeError = null)
-                        if (options.isTrivial) queuePending()
-                    },
-                    onError = {
-                        _pending.value = base.copy(task = task, options = DownloadOptions(), resolving = false)
-                        queuePending()
-                    },
-                )
+                prepareDownload(task, base = base.copy(step = if (base.episodes.isNotEmpty()) 1 else 0)) {
+                    queuePending()
+                }
             }
             return
         }
@@ -645,6 +734,44 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun queuePending() {
         val pending = _pending.value ?: return
         _pending.value = null
+        val manifest = pending.dashManifest
+        if (manifest != null) {
+            val video = pending.options.video.getOrNull(pending.selection.video)
+                ?.let { manifest.video.getOrNull(it.groupIndex) }
+                ?: manifest.video.maxByOrNull { it.bandwidth }
+            val audio = pending.options.audio.getOrNull(pending.selection.audio)
+                ?.let { manifest.audio.getOrNull(it.groupIndex) }
+            val subtitle = if (pending.selection.text >= 0) {
+                pending.options.text.getOrNull(pending.selection.text)
+                    ?.let { manifest.subtitles.getOrNull(it.groupIndex) }
+            } else {
+                null
+            }
+            val kidKey = listOf(pending.task.drmKid, pending.task.drmKey)
+                .filter { it.isNotBlank() }.joinToString(":")
+            DashDownloadService.start(getApplication())
+            _ui.value = _ui.value.copy(tab = 2, message = "Downloading")
+            viewModelScope.launch {
+                runCatching {
+                    DashDownloader(getApplication()).download(
+                        manifestUrl = pending.task.url,
+                        manifest = manifest,
+                        video = video,
+                        audios = listOfNotNull(audio),
+                        subtitles = listOfNotNull(subtitle),
+                        kidKey = kidKey,
+                        fileName = pending.task.title,
+                        threads = 16,
+                        headers = taskHeaders(pending.task),
+                    )
+                }.onSuccess {
+                    _ui.value = _ui.value.copy(message = "Download complete - saved in Download/Vplyr")
+                }.onFailure { e ->
+                    _ui.value = _ui.value.copy(message = (e.message ?: "Download failed").take(120))
+                }
+            }
+            return
+        }
         if (pending.options.isTrivial) {
             engine.enqueueTask(pending.task)
             _ui.value = _ui.value.copy(message = "Added to downloads")
@@ -664,6 +791,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun selectAudio(index: Int) = updatePending { it.copy(selection = it.selection.copy(audio = index)) }
 
     fun selectSubtitle(index: Int) = updatePending { it.copy(selection = it.selection.copy(text = index)) }
+
+    fun nextDownloadStep() = updatePending { it.copy(step = it.step + 1) }
+
+    fun backDownloadStep() = updatePending { it.copy(step = (it.step - 1).coerceAtLeast(0)) }
 
     private fun updatePending(block: (PendingDownload) -> PendingDownload) {
         _pending.value = _pending.value?.let(block)
