@@ -116,6 +116,7 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import com.vplyr.download.dash.DashDownloadCard
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
@@ -897,6 +898,8 @@ private fun DownloadPage(vm: MainViewModel, s: MainUiState) {
             .padding(horizontal = Dimens.gap)
             .padding(top = Dimens.gap, bottom = 18.dp),
     ) {
+        DashDownloadCard()
+        Spacer(Modifier.height(10.dp))
         if (tasks.isEmpty()) {
             SetCard {
                 SetTitle("Downloads")
