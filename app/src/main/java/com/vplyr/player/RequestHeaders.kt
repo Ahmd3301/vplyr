@@ -336,6 +336,12 @@ class SmartCacheDataSource(
         val pick = when {
             com.vplyr.download.OfflineCache.isOfflineUri(uri) -> offlineSource() ?: cacheSource
             LiveStreamsStore.isLiveUri(uri) -> directSource
+            // Playlists/manifests must never come from the disk cache: a
+            // cached live playlist freezes playback at the end of its
+            // window. Disguised extensions (.css) included.
+            uri.substringBefore('?').lowercase().let {
+                it.endsWith(".m3u8") || it.endsWith(".mpd") || it.endsWith(".css")
+            } -> directSource
             else -> cacheSource
         }
         current = pick
