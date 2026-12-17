@@ -57,6 +57,11 @@
         </activity>
 
         <service
+            android:name=".download.dash.DashDownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
             android:name=".download.VplyrDownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
